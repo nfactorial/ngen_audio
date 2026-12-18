@@ -2,6 +2,7 @@ add_executable(ngen_audio_tests
     mixer/mixer_allocation_tests.cpp
     mixer/mixer_tests.cpp
     mixer/stream_buffer_tests.cpp
+    worker/worker_tests.cpp
 )
 
 # The tests reach the implementation headers in source/ as well as the public ones.

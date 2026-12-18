@@ -17,6 +17,7 @@ endif()
 add_library(ngen_audio STATIC
     source/mixer/mixer.cpp
     source/mixer/stream_buffer.cpp
+    source/worker/worker.cpp
 )
 add_library(ngen::audio ALIAS ngen_audio)
 
