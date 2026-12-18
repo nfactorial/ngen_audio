@@ -26,11 +26,12 @@ new); an archive or bank file format; other formats.
 - Decoding uses miniaudio's `ma_decoder` (WAV, MP3, and Ogg Vorbis through stb_vorbis), configured
   to output f32 at 48 000 Hz, keeping 1 or 2 channels and downmixing more than 2 to stereo.
   miniaudio is pinned to 0.11.26 and fetched with `FetchContent`; stb_vorbis (v1.22) comes from
-  miniaudio's `extras/`. Both are implemented in one translation unit, `sound_decoder.cpp`.
+  miniaudio's `extras/`. Both are implemented in one translation unit, `source/miniaudio_impl.cpp`.
 - A resident sound is decoded whole on the worker. A streamed sound keeps its decoder, which the
   worker uses to refill its `StreamBuffer`.
-- A streamed sound plays at most one voice at a time: its `maxConcurrent` is 1 whatever the entry
-  says, because it has one stream. Its `looping` is still the entry's value in `SoundInfo`.
+- A streamed sound plays at most one voice at a time: its `maxConcurrent` is 1 and its `onLimit` is
+  `StopOldest` whatever the entry says, because it has one stream: playing it again while its
+  voice lives cuts that voice at once. Its `looping` is still the entry's value in `SoundInfo`.
 - A source is either memory (`std::span<const std::byte>`) or a `ReadCallback` (read and seek
   functions). A resident sound's memory source must stay valid until its bank is ready or
   failed; a streamed sound's source must stay valid until its bank is unloaded.
@@ -67,12 +68,12 @@ it decodes and the game thread releases.
 
 **Interface:**
 - `BankStore(Worker&, Mixer&, size_t memoryBudget, uint32_t streamBufferFrames)`. Not copyable.
-- `~BankStore()`: waits for loads still on the worker, by calling the worker's `runCompleted()` every
-  millisecond until each has finished, then removes the streams from the worker and frees every
-  bank. The mixer must not read any of it by then, so the audio thread is stopped first.
+- `~BankStore()`: discards its jobs on the worker (it is their `JobOwner`), then removes the streams
+  from the worker and frees every bank, a bank still loading included, returning every bank's
+  reservation to the budget. The mixer must not read any of it by then, so the audio thread is
+  stopped first.
 - `[[nodiscard]] std::expected<BankLoad, Error> load(std::span<const BankEntry>)`: validates the
-  entries and submits the load; `BankLoad { Handle<Bank> bank; std::vector<Handle<Sound>> sounds; }`,
-  one sound per entry, in entry order.
+  entries and submits the load; the `BankLoad` has one sound per entry, in entry order.
 - `[[nodiscard]] std::expected<BankState, Error> state(Handle<Bank>) const`: `Loading` or `Ready`;
   the load's error once it failed; `InvalidArgument` for a null or stale handle.
 - `void unload(Handle<Bank>)`: the bank and its sounds' handles are stale at once; a null or stale
@@ -80,7 +81,7 @@ it decodes and the game thread releases.
 - `[[nodiscard]] const SoundInfo* sound(Handle<Sound>) const`: for a sound in a `Ready` bank, its
   `SoundSource` for the mixer, bus, settings, `soundId` and `bankId`; nullptr otherwise.
   `SoundInfo { SoundSource source; BusId bus; float volume; uint32_t maxConcurrent; LimitPolicy onLimit; int32_t priority; bool looping; uint64_t soundId; uint64_t bankId; }`.
-  `BankLoad` and `SoundInfo` are defined in `bank_store.h`, not in the public header.
+  `SoundInfo` is defined in `bank_store.h`, not in the public header.
 - `void onBankReleased(uint64_t bankId)`: frees that bank's memory.
 - `void retryReleases()`: sends `ReleaseBank` for each bank pending release whose send was
   rejected; called once a frame.
@@ -90,6 +91,7 @@ it decodes and the game thread releases.
 - `SoundData` = `std::variant<std::span<const std::byte>, ReadCallback>`;
   `ReadCallback { std::function<size_t(std::span<std::byte>)> read; std::function<bool(uint64_t offset)> seek; }`.
 - `SoundFormat` = `Wav`, `OggVorbis`, `Mp3`. `BusId { uint32_t index; }`. `BankState` = `Loading`, `Ready`.
+- `BankLoad { Handle<Bank> bank; std::vector<Handle<Sound>> sounds; }`, what `load` returns.
 - Handle tags `Bank` and `Sound`.
 
 **Requirements:**
@@ -115,6 +117,11 @@ it decodes and the game thread releases.
 - `unload` while `Loading`: when the load finishes, its memory is freed and nothing becomes `Ready`.
 - A streamed Ogg entry from a `ReadCallback` becomes `Ready` with a stream whose buffer holds its
   first frames; a looping one keeps refilling past its end.
+- Destroying the store while a load is on the worker returns once that load's work ends; its
+  completion never runs; a completion of another owner still pending runs at the next
+  `runCompleted`, not during the destructor.
+- A streamed entry with `onLimit` `Ignore` gets a `SoundInfo` with `maxConcurrent` 1 and `onLimit`
+  `StopOldest`.
 
 ### SoundDecoder  (source/bank/sound_decoder.h, source/bank/sound_decoder.cpp)
 
@@ -146,7 +153,3 @@ It is a `Refillable`, and owns both.
 | Knob | Range | Default | Final |
 |---|---|---|---|
 | `streamBufferFrames` (per stream) | 4 800–96 000 | 24 000 (0.5 s) | |
-
-## Pending changes
-
-### Discard an owner's jobs  (in [Worker](worker.md))

@@ -36,3 +36,8 @@ effect on each space press (rapid presses overlap), and `m` mutes and unmutes th
   at `v0.1.0`, which doesn't exist, so a fresh checkout configures only with a local
   `FETCHCONTENT_SOURCE_DIR_NGEN_CORE`. Push it and tag `v0.1.0`, or point the URL at where it
   lives (concerns no spec; E.F1).
+- Reject a sound bank entry whose volume isn't finite: the store accepts +inf today, which the
+  device guards against only at `play` (Sound bank; 7.F1).
+- Say in CLAUDE.md how an identity-only type such as `JobOwner`, compared by address, declares its
+  copies: the ownership rules cover only interfaces, resource owners and scope guards (concerns no
+  spec; 6.F1).
