@@ -13,3 +13,19 @@ include(cmake/dependencies.cmake)
 if (NGEN_BUILD_TESTS)
     enable_testing()
 endif()
+
+add_library(ngen_audio STATIC
+    source/mixer/mixer.cpp
+    source/mixer/stream_buffer.cpp
+)
+add_library(ngen::audio ALIAS ngen_audio)
+
+target_include_directories(ngen_audio
+    PUBLIC include
+    PRIVATE source
+)
+target_link_libraries(ngen_audio PUBLIC ngen::core)
+
+if (NGEN_BUILD_TESTS)
+    add_subdirectory(tests)
+endif()
