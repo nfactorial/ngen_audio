@@ -1,5 +1,6 @@
 // Spec: sound-bank. Behaviour changes go through it.
 #include "bank/sound_decoder.h"
+#include "mixer/mixer.h"
 
 #include "miniaudio.h"
 #include "miniaudio_error.h"

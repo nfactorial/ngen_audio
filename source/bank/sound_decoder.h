@@ -11,9 +11,6 @@
 
 namespace ngen::audio
 {
-    // The rate every decoded sound is converted to, which is the mixer's.
-    inline constexpr uint32_t kSampleRate = 48000;
-
     // Decodes one encoded sound to interleaved 48 kHz float with 1 or 2 channels: a source with more
     // channels is downmixed to stereo. Wraps miniaudio's ma_decoder, which stays out of this header.
     class SoundDecoder

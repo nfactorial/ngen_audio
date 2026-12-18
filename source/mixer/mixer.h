@@ -17,6 +17,9 @@
 
 namespace ngen::audio
 {
+    // The mixer's sample rate, which every decoded sound is converted to and the output device runs at.
+    inline constexpr uint32_t kSampleRate = 48000;
+
     // Pitch is a playback-rate ratio, clamped to [kPitchMin, kPitchMax].
     inline constexpr float kPitchMin = 0.25F;
     inline constexpr float kPitchMax = 4.0F;

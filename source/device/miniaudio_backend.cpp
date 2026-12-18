@@ -1,8 +1,8 @@
 // Spec: audio-device. Behaviour changes go through it.
 #include "device/miniaudio_backend.h"
 
-#include "bank/sound_decoder.h"
 #include "miniaudio_error.h"
+#include "mixer/mixer.h"
 
 namespace ngen::audio
 {
