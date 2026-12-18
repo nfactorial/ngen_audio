@@ -25,6 +25,13 @@ without audio hardware. It depends on ngen_core and nothing of the renderer's.
 Check: on Windows and on macOS, `first_sounds <music.ogg> <effect.wav>` loops the music, plays the
 effect on each space press (rapid presses overlap), and `m` mutes and unmutes the music.
 
+- Give the tests one shared wait helper in place of the `waitUntil`/`kTimeout` copies in the worker
+  and bank tests and the device tests' `updateUntil` (tests only, no spec; decided: plan into this
+  milestone; 7.F2).
+- Move the shared test sound data and `callbackOver` from `tests/bank/test_sound_data.*` to a shared
+  tests folder with a neutral header, since the device tests use them too (tests only, no spec;
+  decided: plan into this milestone; 7.F3).
+
 ### Later
 
 - 3D attenuation and panning against a listener (Mixer).
