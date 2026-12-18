@@ -9,7 +9,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
-#include <cstring>
 #include <functional>
 #include <memory>
 #include <numbers>
@@ -83,31 +82,6 @@ namespace
     BankEntry wavEntry(const std::vector<std::byte> &wav)
     {
         return BankEntry{.source = std::span<const std::byte>(wav), .format = SoundFormat::Wav};
-    }
-
-    // A ReadCallback over `data`, which the test keeps alive.
-    ReadCallback callbackOver(const std::span<const std::byte> data)
-    {
-        const auto position = std::make_shared<size_t>(0);
-        return ReadCallback{
-            .read =
-                [data, position](const std::span<std::byte> out)
-            {
-                const size_t count = std::min(out.size(), data.size() - *position);
-                std::memcpy(out.data(), data.data() + *position, count);
-                *position += count;
-                return count;
-            },
-            .seek =
-                [data, position](const uint64_t offset)
-            {
-                if (offset > data.size())
-                {
-                    return false;
-                }
-                *position = static_cast<size_t>(offset);
-                return true;
-            }};
     }
 
     bool waitUntil(const std::function<bool()> &condition)
@@ -284,7 +258,7 @@ TEST_F(BankStoreTest, Load_MoreThanTwoChannelsFromAReadCallbackAreDownmixedToSte
     makeStore(kBigBudget);
     const auto wav = makeWav(48000, 6, 500);
 
-    const BankLoad loaded = loadAndWait({BankEntry{.source = callbackOver(wav), .format = SoundFormat::Wav}});
+    const BankLoad loaded = loadAndWait({BankEntry{.source = test::callbackOver(wav), .format = SoundFormat::Wav}});
 
     ASSERT_EQ(*store_->state(loaded.bank), BankState::Ready);
     const auto &resident = std::get<ResidentSound>(store_->sound(loaded.sounds[0])->source);
@@ -320,7 +294,7 @@ TEST_F(BankStoreTest, Load_ResidentSoundFromAReadCallbackDecodes)
     makeStore(kBigBudget);
     const auto wav = makeWav(48000, 1, 1000);
 
-    const BankLoad loaded = loadAndWait({BankEntry{.source = callbackOver(wav), .format = SoundFormat::Wav}});
+    const BankLoad loaded = loadAndWait({BankEntry{.source = test::callbackOver(wav), .format = SoundFormat::Wav}});
 
     ASSERT_EQ(*store_->state(loaded.bank), BankState::Ready);
     EXPECT_EQ(std::get<ResidentSound>(store_->sound(loaded.sounds[0])->source).frameCount, 1000U);
@@ -510,7 +484,7 @@ TEST_F(BankStoreTest, Unload_WhileLoadingFreesItsMemoryAndNothingBecomesReady)
 TEST_F(BankStoreTest, Load_StreamedOggFromAReadCallbackIsReadyWithItsFirstFramesBuffered)
 {
     makeStore(kBigBudget);
-    BankEntry entry{.source = callbackOver(test::oggSine()), .format = SoundFormat::OggVorbis, .streamed = true};
+    BankEntry entry{.source = test::callbackOver(test::oggSine()), .format = SoundFormat::OggVorbis, .streamed = true};
     entry.maxConcurrent = 5;
 
     const BankLoad loaded = loadAndWait({entry});
@@ -533,7 +507,7 @@ TEST_F(BankStoreTest, Load_StreamedOggFromAReadCallbackIsReadyWithItsFirstFrames
 TEST_F(BankStoreTest, Stream_ALoopingStreamKeepsRefillingPastItsEnd)
 {
     makeStore(kBigBudget);
-    BankEntry entry{.source = callbackOver(test::oggSine()), .format = SoundFormat::OggVorbis, .streamed = true};
+    BankEntry entry{.source = test::callbackOver(test::oggSine()), .format = SoundFormat::OggVorbis, .streamed = true};
     entry.looping = true;
     const BankLoad loaded = loadAndWait({entry});
     ASSERT_EQ(*store_->state(loaded.bank), BankState::Ready);
@@ -641,7 +615,7 @@ TEST_F(BankStoreTest, Destroy_WhileALoadIsOnTheWorkerReturnsOnceItsWorkEndsAndRu
     {
         const auto token = std::make_shared<int>(0);
         sourceAlive = token;
-        ReadCallback blocking = callbackOver(wav);
+        ReadCallback blocking = test::callbackOver(wav);
         blocking.read = [inner = blocking.read, token, &readStarted, &release,
                          &readReturned](const std::span<std::byte> out)
         {

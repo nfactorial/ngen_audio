@@ -3,6 +3,11 @@
 // the MP3 is mono at 44.1 kHz (libmp3lame, 32 kbit/s).
 #include "bank/test_sound_data.h"
 
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+
 namespace ngen::audio::test
 {
     namespace
@@ -346,5 +351,29 @@ const size_t kMp3Size = sizeof(kMp3);
     std::span<const std::byte> mp3Sine()
     {
         return std::as_bytes(std::span(kMp3, kMp3Size));
+    }
+
+    ReadCallback callbackOver(const std::span<const std::byte> data)
+    {
+        const auto position = std::make_shared<size_t>(0);
+        return ReadCallback{
+            .read =
+                [data, position](const std::span<std::byte> out)
+            {
+                const size_t count = std::min(out.size(), data.size() - *position);
+                std::memcpy(out.data(), data.data() + *position, count);
+                *position += count;
+                return count;
+            },
+            .seek =
+                [data, position](const uint64_t offset)
+            {
+                if (offset > data.size())
+                {
+                    return false;
+                }
+                *position = static_cast<size_t>(offset);
+                return true;
+            }};
     }
 } // namespace ngen::audio::test

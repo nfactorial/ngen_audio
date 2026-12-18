@@ -20,13 +20,6 @@
 
 namespace ngen::audio
 {
-    // What a bank's load returns: the bank and one sound per entry, in entry order.
-    struct BankLoad
-    {
-        Handle<Bank> bank;
-        std::vector<Handle<Sound>> sounds;
-    };
-
     // A sound of a Ready bank, as the device plays it.
     struct SoundInfo
     {

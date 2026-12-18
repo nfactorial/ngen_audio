@@ -1,6 +1,8 @@
 // Spec: sound-bank. Behaviour changes go through it.
 #pragma once
 
+#include <ngen/audio/bank.h>
+
 #include <cstddef>
 #include <span>
 
@@ -10,4 +12,7 @@ namespace ngen::audio::test
     std::span<const std::byte> oggSine();
     // The same sine at 44.1 kHz, mono: about 9 600 frames at 48 kHz once decoded.
     std::span<const std::byte> mp3Sine();
+
+    // A ReadCallback over `data`, which the test keeps alive.
+    ReadCallback callbackOver(std::span<const std::byte> data);
 } // namespace ngen::audio::test

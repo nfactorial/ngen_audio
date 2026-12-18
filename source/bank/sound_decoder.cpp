@@ -1,14 +1,8 @@
 // Spec: sound-bank. Behaviour changes go through it.
 #include "bank/sound_decoder.h"
 
-// stb_vorbis is how miniaudio decodes Ogg Vorbis: its header goes in before miniaudio's, its
-// implementation after, so miniaudio's Vorbis backend is compiled in.
-#define STB_VORBIS_HEADER_ONLY
-#include "extras/stb_vorbis.c"
-#define MINIAUDIO_IMPLEMENTATION
 #include "miniaudio.h"
-#undef STB_VORBIS_HEADER_ONLY
-#include "extras/stb_vorbis.c"
+#include "miniaudio_error.h"
 
 #include <algorithm>
 #include <string>
@@ -18,13 +12,6 @@ namespace ngen::audio
 {
     namespace
     {
-        Error maError(const char *const call, const ma_result result)
-        {
-            return makeError(ErrorCode::Internal,
-                             std::string(call) + " failed: " + ma_result_description(result) + " (" +
-                                 std::to_string(static_cast<int>(result)) + ")");
-        }
-
         ma_encoding_format encodingOf(const SoundFormat format)
         {
             switch (format)

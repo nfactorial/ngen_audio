@@ -2,12 +2,14 @@
 #pragma once
 
 #include <ngen/audio/types.h>
+#include <ngen/handle.h>
 
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <span>
 #include <variant>
+#include <vector>
 
 namespace ngen::audio
 {
@@ -58,5 +60,12 @@ namespace ngen::audio
         LimitPolicy onLimit = LimitPolicy::StopOldest;
         int32_t priority = 0;
         bool looping = false;
+    };
+
+    // What a bank's load returns: the bank and one sound per entry, in entry order.
+    struct BankLoad
+    {
+        Handle<Bank> bank;
+        std::vector<Handle<Sound>> sounds;
     };
 } // namespace ngen::audio

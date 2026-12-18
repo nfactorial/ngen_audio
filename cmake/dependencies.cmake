@@ -11,7 +11,7 @@ FetchContent_Declare(ngen_core
 )
 FetchContent_MakeAvailable(ngen_core)
 
-# miniaudio: the decoders for the sound bank. Only its sources are wanted, so its own CMake project
+# miniaudio: the output device, and the decoders for the sound bank. Only its sources are wanted, so its own CMake project
 # (examples, tests) is skipped by pointing SOURCE_SUBDIR at a directory that has none. Its extras/
 # folder carries stb_vorbis, which miniaudio uses to decode Ogg Vorbis.
 FetchContent_Declare(miniaudio

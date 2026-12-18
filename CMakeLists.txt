@@ -18,6 +18,10 @@ add_library(ngen_audio STATIC
     source/bank/bank_store.cpp
     source/bank/sound_decoder.cpp
     source/bank/sound_stream.cpp
+    source/device/audio_device.cpp
+    source/device/device_impl.cpp
+    source/device/miniaudio_backend.cpp
+    source/miniaudio_impl.cpp
     source/mixer/mixer.cpp
     source/mixer/stream_buffer.cpp
     source/worker/worker.cpp
