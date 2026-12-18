@@ -146,3 +146,7 @@ It is a `Refillable`, and owns both.
 | Knob | Range | Default | Final |
 |---|---|---|---|
 | `streamBufferFrames` (per stream) | 4 800–96 000 | 24 000 (0.5 s) | |
+
+## Pending changes
+
+### Discard an owner's jobs  (in [Worker](worker.md))

@@ -2,7 +2,7 @@
 
 > - **Template:** v1 · **ID:** audio-device
 > - **Status:** ready
-> - **Blocked by:** [Mixer](mixer.md), [Worker](worker.md), [Sound bank](bank.md)
+> - **Blocked by:** [Mixer](mixer.md), [Worker](worker.md), [Sound bank](bank.md), [Worker](worker.md) › `Discard an owner's jobs`
 > - **Background (not needed to build):** Feature: [ngen_audio](README.md) · Design: none · Technical: [audio](../technical/audio.md) · Inputs: none
 
 ## Goal
@@ -31,8 +31,9 @@ following the default output device; voice handles; the message sink.
   handle passed to a control is ignored. A control or `play` given a volume, pitch or pan that
   is not finite is ignored and reported as a warning; finite values are passed on, the mixer
   clamping pan and pitch.
-- A streamed sound's play starts reading its stream from where it is; playing it again while its
-  voice lives stops that voice first.
+- A streamed sound's play starts reading its stream from where it is. Playing it again while its
+  voice lives cuts that voice at once, with no ramp, because the bank gives a streamed sound
+  `maxConcurrent` 1 and `onLimit` `StopOldest`; the old voice's handle then ends as `Stolen`.
 - ngen_audio prints nothing: diagnostics go to the message sink, and with none set are discarded.
 
 ## Modules and interfaces
@@ -75,17 +76,21 @@ Implementations, both `final`:
 - `create` returns `InvalidArgument` for no buses, `maxVoices` 0, or a `memoryBudget` of 0; a backend
   failure names the miniaudio function and its result.
 - `loadBank` returns `InvalidArgument`, naming the entry, for a `BusId` outside `buses`.
-- Destroying the device stops the backend, then the worker, then frees banks.
+- Destroying the device stops the backend, then destroys the bank store (which frees every bank),
+  then the worker, then the mixer, because the bank store needs the worker alive to discard its jobs.
+- The device creates its bank store with `streamBufferFrames` 24 000, the bank's Tunables default.
 
 **Acceptance** (through `FakeBackend`, except the last):
 - A ready resident sound played, then 2 blocks pulled: the blocks are non-silent; once its frames are
   used up and `update()` runs, `isPlaying` is false.
 - `play` of a sound in a `Loading` bank returns a null handle and reports one warning.
 - With `maxVoices` 2 and three plays at priority 0, `update()` frees the stolen voice's handle.
-- `setBusVolume(music, 0)` silences voices on that bus within `rampFrames`, leaving others.
+- `setBusVolume(music, 0)` silences voices on that bus within `kRampFrames`, leaving others.
 - `unloadBank` of a playing bank: after a pull and `update()`, its voices' handles are freed and its
   memory is released.
 - A reroute notice is reported as one warning at the next `update()`.
+- Playing a streamed sound twice before `update()`: the first voice ends `Stolen` and its handle is
+  freed at the next `update()`; the second plays.
 - (label `device`) Creating a device on the real default output, playing a 0.2 s sound to its end
   and destroying the device sends nothing to the message sink.
 
@@ -103,11 +108,13 @@ Implementations, both `final`:
 | source/device/… (`DeviceImpl`, `AudioBackend`, `MiniaudioBackend`) | create | code |
 | tests/device/… (`FakeBackend` and tests) | create | code |
 | CMakeLists.txt (`device` test label) | modify | config |
+| source/miniaudio_impl.cpp (miniaudio's and stb_vorbis's implementation, moved out of source/bank/sound_decoder.cpp) | create | code |
 
 **Fixed:** the public interface above; each created file opens with
 `// Spec: audio-device. Behaviour changes go through it.`
 **Free:** `DeviceImpl`'s internal structure, the tests.
-**Guardrails:** the render function the backend calls is the mixer's `render` and nothing that
+**Guardrails:** miniaudio and stb_vorbis are implemented once, in `source/miniaudio_impl.cpp`, with
+device I/O enabled; every other file includes their headers only. The render function the backend calls is the mixer's `render` and nothing that
 allocates or locks. Miniaudio's notification callback only sets atomics.
 
 **Done when:**
