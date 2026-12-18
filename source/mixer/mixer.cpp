@@ -155,7 +155,7 @@ namespace ngen::audio
             }
         };
 
-        ResidentReader makeReader(const ResidentSound &sound, VoiceSlot &slot)
+        ResidentReader makeReader(const ResidentSound &sound, const VoiceSlot &slot)
         {
             return ResidentReader{sound, slot.looping};
         }
