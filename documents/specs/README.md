@@ -25,6 +25,17 @@ without audio hardware. It depends on ngen_core and nothing of the renderer's.
 Check: on Windows and on macOS, `first_sounds <music.ogg> <effect.wav>` loops the music, plays the
 effect on each space press (rapid presses overlap), and `m` mutes and unmutes the music.
 
+- Give the worker a way for a caller to wait for, or flush, its own submitted jobs, and have
+  `~BankStore` use it in place of polling `runCompleted()` every 1 ms, which runs every other
+  user's completions during teardown (Worker, Sound bank; decided: plan it into this milestone;
+  3.D2, 3.F1).
+- Replan the Audio device to match what was built (Audio device; decided: back to draft; 4.W1):
+  teardown is the backend, then the `BankStore`, then the worker, since `~BankStore` needs the
+  worker alive; "within `rampFrames`" reads `kRampFrames`; say what replaying a streamed sound
+  does, given that a stopping voice still counts toward its `maxConcurrent` of 1 (with `Ignore`
+  the new play is dropped, with `StopOldest` the old voice is cut with no ramp); state the
+  `streamBufferFrames` the device passes to the `BankStore`.
+
 ### Later
 
 - 3D attenuation and panning against a listener (Mixer).
@@ -32,3 +43,7 @@ effect on each space press (rapid presses overlap), and `m` mutes and unmutes th
 - Report a stream that ends early, on a decode read error or a loop rewind that reads nothing,
   through the device's message sink rather than silently (Sound bank, Audio device; 3.D1, kept
   silent for now).
+- Publish ngen_core: `cmake/dependencies.cmake` pins `https://github.com/nfactorial/ngen_core.git`
+  at `v0.1.0`, which doesn't exist, so a fresh checkout configures only with a local
+  `FETCHCONTENT_SOURCE_DIR_NGEN_CORE`. Push it and tag `v0.1.0`, or point the URL at where it
+  lives (concerns no spec; E.F1).
