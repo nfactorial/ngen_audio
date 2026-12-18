@@ -34,7 +34,7 @@ namespace ngen::audio
         BusId bus;
         float volume = 1.0F;
         uint32_t maxConcurrent = 0; // 0 means no limit; 1 for a streamed sound
-        LimitPolicy onLimit = LimitPolicy::StopOldest;
+        LimitPolicy onLimit = LimitPolicy::StopOldest; // always StopOldest for a streamed sound
         int32_t priority = 0;
         bool looping = false;
         uint64_t soundId = 0;
@@ -50,8 +50,9 @@ namespace ngen::audio
         // Streams are given `streamBufferFrames` of buffer each.
         BankStore(Worker &worker, Mixer &mixer, size_t memoryBudget, uint32_t streamBufferFrames);
 
-        // Waits for loads still on the worker, then frees every bank. The mixer must no longer read
-        // any of it, so the audio thread is stopped first.
+        // Discards its loads still on the worker, waiting for one in progress, then frees every bank,
+        // one still loading included. The mixer must no longer read any of it, so the audio thread is
+        // stopped first.
         ~BankStore();
         BankStore(const BankStore &) = delete;
         BankStore &operator=(const BankStore &) = delete;
@@ -103,6 +104,6 @@ namespace ngen::audio
         std::vector<uint64_t> pendingReleases_; // unloaded banks the mixer hasn't accepted ReleaseBank for
         uint64_t nextBankId_ = 1;
         uint64_t nextSoundId_ = 1;
-        size_t pendingLoads_ = 0; // submitted, onDone not yet run
+        JobOwner jobs_; // the loads' jobs on the worker
     };
 } // namespace ngen::audio

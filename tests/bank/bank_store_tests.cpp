@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -161,7 +162,7 @@ namespace
         void waitForJobsDone()
         {
             bool done = false;
-            worker_->submit([] {}, [&done] { done = true; });
+            worker_->submit(testJobs_, [] {}, [&done] { done = true; });
             EXPECT_TRUE(waitUntil(
                 [&]
                 {
@@ -205,7 +206,8 @@ namespace
         }
 
         // Declared in this order so the store is destroyed first, freeing its banks while the worker and
-        // mixer it uses are alive.
+        // mixer it uses are alive, and the test's own jobs' owner last, once the worker is gone.
+        JobOwner testJobs_;
         std::unique_ptr<Worker> worker_;
         std::unique_ptr<Mixer> mixer_;
         std::unique_ptr<BankStore> store_;
@@ -602,4 +604,72 @@ TEST_F(BankStoreTest, Unload_AStreamedBankIsRemovedFromTheWorkerAndFreedOnReleas
 
     const BankLoad again = loadAndWait({entry});
     EXPECT_EQ(*store_->state(again.bank), BankState::Ready);
+}
+
+TEST_F(BankStoreTest, Load_AStreamedEntryPlaysOneVoiceStoppingTheOldestWhateverItsLimitSettings)
+{
+    makeStore(kBigBudget);
+    BankEntry entry{.source = test::oggSine(), .format = SoundFormat::OggVorbis, .streamed = true};
+    entry.onLimit = LimitPolicy::Ignore;
+
+    const BankLoad loaded = loadAndWait({entry});
+
+    ASSERT_EQ(*store_->state(loaded.bank), BankState::Ready);
+    const SoundInfo *info = store_->sound(loaded.sounds[0]);
+    ASSERT_NE(info, nullptr);
+    EXPECT_EQ(info->maxConcurrent, 1U);
+    EXPECT_EQ(info->onLimit, LimitPolicy::StopOldest);
+}
+
+TEST_F(BankStoreTest, Destroy_WhileALoadIsOnTheWorkerReturnsOnceItsWorkEndsAndRunsNoCompletion)
+{
+    makeStore(kBigBudget);
+    const auto wav = makeWav(48000, 1, 1000);
+    std::atomic<bool> readStarted{false};
+    std::atomic<bool> release{false};
+    std::atomic<bool> readReturned{false};
+
+    // Another owner's job, finished before the load starts: its completion is pending.
+    std::atomic<bool> otherRan{false};
+    bool otherDone = false;
+    worker_->submit(testJobs_, [&otherRan] { otherRan = true; }, [&otherDone] { otherDone = true; });
+    ASSERT_TRUE(waitUntil([&otherRan] { return otherRan.load(); }));
+
+    // A streamed load whose first read blocks until released. The token lives as long as any copy of
+    // the source, so it shows whether the store freed the loading bank's stream.
+    std::weak_ptr<int> sourceAlive;
+    {
+        const auto token = std::make_shared<int>(0);
+        sourceAlive = token;
+        ReadCallback blocking = callbackOver(wav);
+        blocking.read = [inner = blocking.read, token, &readStarted, &release,
+                         &readReturned](const std::span<std::byte> out)
+        {
+            if (!readStarted.exchange(true))
+            {
+                waitUntil([&release] { return release.load(); });
+                readReturned = true;
+            }
+            return inner(out);
+        };
+        const BankEntry entry{.source = std::move(blocking), .format = SoundFormat::Wav, .streamed = true};
+        ASSERT_TRUE(store_->load(std::vector<BankEntry>{entry}).has_value());
+    }
+    ASSERT_TRUE(waitUntil([&readStarted] { return readStarted.load(); }));
+
+    // Ends the load's read only once the destructor has had time to begin waiting for it.
+    std::thread releaser([&release] {
+        std::this_thread::sleep_for(50ms);
+        release = true;
+    });
+    store_.reset();
+    EXPECT_TRUE(readReturned);
+    EXPECT_TRUE(sourceAlive.expired()); // the loading bank was freed, its stream and decoder included
+    EXPECT_FALSE(otherDone); // the destructor ran no completion
+
+    // The load's completion would touch the destroyed store; only the other owner's runs.
+    worker_->runCompleted();
+    EXPECT_TRUE(otherDone);
+
+    releaser.join();
 }

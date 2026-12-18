@@ -62,13 +62,13 @@ namespace
         std::vector<int> values_;
     };
 
-    // Submits a job and waits until its work has run. Jobs run in order and a job's completion is
-    // queued before the next job starts, so every job submitted before it has then finished and has
-    // its completion waiting.
-    void drain(Worker &worker)
+    // Submits a job of `owner` and waits until its work has run. Jobs run in order and a job's
+    // completion is queued before the next job starts, so every job submitted before it has then
+    // finished and has its completion waiting.
+    void drain(Worker &worker, JobOwner &owner)
     {
         std::atomic<bool> ran{false};
-        worker.submit([&ran] { ran = true; }, [] {});
+        worker.submit(owner, [&ran] { ran = true; }, [] {});
         ASSERT_TRUE(waitUntil([&ran] { return ran.load(); }));
     }
 
@@ -179,13 +179,14 @@ TEST(Worker, ThreeJobsRunInOrderAndTheirCompletionsRunInOrderWithinOneRunComplet
 {
     SharedList ran;
     SharedList done;
+    JobOwner owner;
     const auto worker = makeWorker();
 
     for (int job = 1; job <= 3; ++job)
     {
-        worker->submit([&ran, job] { ran.append(job); }, [&done, job] { done.append(job); });
+        worker->submit(owner, [&ran, job] { ran.append(job); }, [&done, job] { done.append(job); });
     }
-    drain(*worker);
+    drain(*worker, owner);
 
     EXPECT_EQ(ran.values(), (std::vector<int>{1, 2, 3}));
     EXPECT_TRUE(done.values().empty());
@@ -200,16 +201,17 @@ TEST(Worker, CompletionRunsOnlyInsideRunCompletedOnTheGameThread)
     std::thread::id workThread;
     std::thread::id doneThread;
     int doneCalls = 0;
+    JobOwner owner;
     const auto worker = makeWorker();
 
-    worker->submit([&workThread] { workThread = std::this_thread::get_id(); },
+    worker->submit(owner, [&workThread] { workThread = std::this_thread::get_id(); },
                    [&doneThread, &doneCalls] {
                        doneThread = std::this_thread::get_id();
                        ++doneCalls;
                    });
-    drain(*worker);
+    drain(*worker, owner);
     // Long past the job's end, its completion still waits for runCompleted.
-    drain(*worker);
+    drain(*worker, owner);
     EXPECT_EQ(doneCalls, 0);
 
     worker->runCompleted();
@@ -224,18 +226,19 @@ TEST(Worker, CompletionRunsOnlyInsideRunCompletedOnTheGameThread)
 TEST(Worker, CompletionCanSubmitAJobWhoseCompletionRunsInALaterRunCompleted)
 {
     SharedList done;
+    JobOwner owner;
     const auto worker = makeWorker();
 
-    worker->submit([] {},
-                   [&worker, &done] {
+    worker->submit(owner, [] {},
+                   [&worker, &owner, &done] {
                        done.append(1);
-                       worker->submit([] {}, [&done] { done.append(2); });
+                       worker->submit(owner, [] {}, [&done] { done.append(2); });
                    });
-    drain(*worker);
+    drain(*worker, owner);
     worker->runCompleted();
     EXPECT_EQ(done.values(), (std::vector<int>{1}));
 
-    drain(*worker);
+    drain(*worker, owner);
     worker->runCompleted();
     EXPECT_EQ(done.values(), (std::vector<int>{1, 2}));
 }
@@ -270,18 +273,20 @@ TEST(Worker, RefillablesAreRefilledBetweenJobs)
     std::atomic<bool> secondSubmitted{false};
     std::atomic<int> callsAfterFirst{-1};
     std::atomic<int> callsBeforeSecond{-1};
+    JobOwner owner;
     const auto worker = makeWorker();
     worker->addRefillable(refillable);
 
     worker->submit(
+        owner,
         [&] {
             waitUntil([&secondSubmitted] { return secondSubmitted.load(); });
             callsAfterFirst = refillable.calls();
         },
         [] {});
-    worker->submit([&] { callsBeforeSecond = refillable.calls(); }, [] {});
+    worker->submit(owner, [&] { callsBeforeSecond = refillable.calls(); }, [] {});
     secondSubmitted = true;
-    drain(*worker);
+    drain(*worker, owner);
 
     // The second job was already pending when the first ended, so no idle refill came between them.
     EXPECT_GT(callsBeforeSecond.load(), callsAfterFirst.load());
@@ -331,16 +336,18 @@ TEST(Worker, DestroyingDuringALongJobReturnsOnceItEndsAndDiscardsTheJobBehindIt)
     std::atomic<bool> firstEnded{false};
     std::atomic<bool> secondRan{false};
     std::atomic<bool> secondDone{false};
+    JobOwner owner;
     auto worker = makeWorker();
 
     worker->submit(
+        owner,
         [&] {
             started = true;
             waitUntil([&release] { return release.load(); });
             firstEnded = true;
         },
         [] {});
-    worker->submit([&secondRan] { secondRan = true; }, [&secondDone] { secondDone = true; });
+    worker->submit(owner, [&secondRan] { secondRan = true; }, [&secondDone] { secondDone = true; });
     ASSERT_TRUE(waitUntil([&started] { return started.load(); }));
 
     // Ends the long job only once the destructor has had time to begin waiting for it.
@@ -354,4 +361,117 @@ TEST(Worker, DestroyingDuringALongJobReturnsOnceItEndsAndDiscardsTheJobBehindIt)
     EXPECT_FALSE(secondDone);
 
     releaser.join();
+}
+
+TEST(Worker, DiscardWaitsForTheOwnersRunningJobDropsItsPendingOneAndLeavesAnotherOwnersCompletion)
+{
+    std::atomic<bool> started{false};
+    std::atomic<bool> release{false};
+    std::atomic<bool> runningEnded{false};
+    std::atomic<bool> pendingRan{false};
+    SharedList done;
+    JobOwner a;
+    JobOwner b;
+    JobOwner drains;
+    const auto worker = makeWorker();
+
+    worker->submit(b, [] {}, [&done] { done.append(1); });
+    worker->submit(
+        a,
+        [&] {
+            started = true;
+            waitUntil([&release] { return release.load(); });
+            runningEnded = true;
+        },
+        [&done] { done.append(2); });
+    worker->submit(a, [&pendingRan] { pendingRan = true; }, [&done] { done.append(3); });
+    // B's job ran before A's started, so B's completion is finished and waiting.
+    ASSERT_TRUE(waitUntil([&started] { return started.load(); }));
+
+    // Ends A's running job only once discard has had time to begin waiting for it.
+    std::thread releaser([&release] {
+        std::this_thread::sleep_for(50ms);
+        release = true;
+    });
+    worker->discard(a);
+    EXPECT_TRUE(runningEnded);
+    EXPECT_TRUE(done.values().empty()); // discard ran no completion
+
+    drain(*worker, drains);
+    EXPECT_FALSE(pendingRan);
+    worker->runCompleted();
+    EXPECT_EQ(done.values(), (std::vector<int>{1}));
+
+    releaser.join();
+}
+
+TEST(Worker, DiscardDropsAFinishedCompletionRunCompletedHadNotRun)
+{
+    bool doneRan = false;
+    JobOwner a;
+    JobOwner drains;
+    const auto worker = makeWorker();
+
+    worker->submit(a, [] {}, [&doneRan] { doneRan = true; });
+    drain(*worker, drains); // A's job has finished, its completion waiting
+
+    worker->discard(a);
+    worker->runCompleted();
+    EXPECT_FALSE(doneRan);
+}
+
+TEST(Worker, DiscardLeavesOtherOwnersJobsAndCompletionsInTheirOrder)
+{
+    std::atomic<bool> started{false};
+    std::atomic<bool> release{false};
+    SharedList ran;
+    SharedList done;
+    JobOwner a;
+    JobOwner b;
+    const auto worker = makeWorker();
+
+    // A1, B1, A2, B2: 1, 2, 3, 4.
+    worker->submit(
+        a,
+        [&] {
+            started = true;
+            waitUntil([&release] { return release.load(); });
+            ran.append(1);
+        },
+        [&done] { done.append(1); });
+    worker->submit(b, [&ran] { ran.append(2); }, [&done] { done.append(2); });
+    worker->submit(a, [&ran] { ran.append(3); }, [&done] { done.append(3); });
+    worker->submit(b, [&ran] { ran.append(4); }, [&done] { done.append(4); });
+    ASSERT_TRUE(waitUntil([&started] { return started.load(); }));
+
+    std::thread releaser([&release] {
+        std::this_thread::sleep_for(50ms);
+        release = true;
+    });
+    worker->discard(a);
+
+    drain(*worker, b);
+    EXPECT_EQ(ran.values(), (std::vector<int>{1, 2, 4}));
+    worker->runCompleted();
+    EXPECT_EQ(done.values(), (std::vector<int>{2, 4}));
+
+    releaser.join();
+}
+
+TEST(Worker, AJobSubmittedAfterDiscardReturnsRunsAndSoDoesItsCompletion)
+{
+    std::atomic<bool> ran{false};
+    bool doneRan = false;
+    JobOwner a;
+    JobOwner drains;
+    const auto worker = makeWorker();
+    worker->submit(a, [] {}, [] {});
+    worker->discard(a);
+
+    worker->submit(a, [&ran] { ran = true; }, [&doneRan] { doneRan = true; });
+    drain(*worker, drains);
+    worker->runCompleted();
+
+    EXPECT_TRUE(ran);
+    EXPECT_TRUE(doneRan);
 }

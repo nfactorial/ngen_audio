@@ -27,26 +27,36 @@ namespace ngen::audio
         thread_.join();
     }
 
-    void Worker::submit(std::function<void()> work, std::function<void()> onDone)
+    void Worker::submit(JobOwner &owner, std::function<void()> work, std::function<void()> onDone)
     {
         {
             const std::lock_guard lock(mutex_);
-            pending_.push_back(Job{std::move(work), std::move(onDone)});
+            pending_.push_back(Job{.owner = &owner, .work = std::move(work), .onDone = std::move(onDone)});
         }
         changed_.notify_all();
     }
 
+    void Worker::discard(JobOwner &owner)
+    {
+        std::unique_lock lock(mutex_);
+        // Pending jobs go first, so the worker can't start another of the owner's while this waits.
+        std::erase_if(pending_, [&owner](const Job &job) { return job.owner == &owner; });
+        changed_.wait(lock, [this, &owner] { return running_ != &owner; });
+        // The job just waited for queued its completion under the lock that ended it, so it is here.
+        std::erase_if(completed_, [&owner](const Completion &completion) { return completion.owner == &owner; });
+    }
+
     void Worker::runCompleted()
     {
-        std::vector<std::function<void()>> finished;
+        std::vector<Completion> finished;
         {
             const std::lock_guard lock(mutex_);
             finished.swap(completed_);
         }
         // Run unlocked, so an onDone can submit.
-        for (const auto &onDone : finished)
+        for (const Completion &completion : finished)
         {
-            onDone();
+            completion.onDone();
         }
     }
 
@@ -87,12 +97,16 @@ namespace ngen::audio
     {
         Job job = std::move(pending_.front());
         pending_.pop_front();
+        running_ = job.owner;
 
         lock.unlock();
         job.work();
         lock.lock();
 
-        completed_.push_back(std::move(job.onDone));
+        // Under one lock, so discard sees the job either running or with its completion queued.
+        completed_.push_back(Completion{.owner = job.owner, .onDone = std::move(job.onDone)});
+        running_ = nullptr;
+        changed_.notify_all();
     }
 
     // Called and returns with `lock` held; each refill() runs unlocked, so a slow refill blocks

@@ -3,10 +3,8 @@
 
 #include "bank/sound_stream.h"
 
-#include <chrono>
 #include <optional>
 #include <string>
-#include <thread>
 #include <utility>
 
 namespace ngen::audio
@@ -95,12 +93,8 @@ namespace ngen::audio
 
     BankStore::~BankStore()
     {
-        // A job still on the worker refers to this store and its records.
-        while (pendingLoads_ > 0)
-        {
-            worker_.runCompleted();
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
+        // A load's job and completion refer to this store and its records.
+        worker_.discard(jobs_);
         for (auto &[id, record] : records_)
         {
             if (record->streamsRegistered)
@@ -113,6 +107,8 @@ namespace ngen::audio
                     }
                 }
             }
+            // A bank still loading holds what its job reserved, as a Ready one does.
+            budget_.release(record->reservedBytes);
         }
     }
 
@@ -131,9 +127,9 @@ namespace ngen::audio
             record.infos.push_back(SoundInfo{
                 .bus = entry.bus,
                 .volume = entry.volume,
-                // A streamed sound has one stream, so one voice.
+                // A streamed sound has one stream, so one voice: playing it again cuts the one playing.
                 .maxConcurrent = entry.streamed ? 1U : entry.maxConcurrent,
-                .onLimit = entry.onLimit,
+                .onLimit = entry.streamed ? LimitPolicy::StopOldest : entry.onLimit,
                 .priority = entry.priority,
                 .looping = entry.looping,
                 .soundId = nextSoundId_++,
@@ -145,9 +141,8 @@ namespace ngen::audio
         BankLoad loaded{.bank = bank, .sounds = record.sounds};
         records_.emplace(record.id, std::move(owned));
 
-        ++pendingLoads_;
         worker_.submit(
-            [this, &record, copy = std::vector<BankEntry>(entries.begin(), entries.end())]
+            jobs_, [this, &record, copy = std::vector<BankEntry>(entries.begin(), entries.end())]
             { record.result = decodeBank(record, copy); },
             [this, &record] { finishLoad(record); });
         return loaded;
@@ -370,7 +365,6 @@ namespace ngen::audio
     // Game thread, once the job is done.
     void BankStore::finishLoad(BankRecord &record)
     {
-        --pendingLoads_;
         if (!record.result)
         {
             if (record.unloaded)

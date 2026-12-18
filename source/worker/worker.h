@@ -20,6 +20,17 @@ namespace ngen::audio
     // How often the idle worker refills every registered Refillable.
     inline constexpr std::chrono::milliseconds kRefillInterval{10};
 
+    // The identity a job is submitted under, compared by address. A user of the worker holds one for
+    // as long as it has jobs, or discards them before it goes.
+    class JobOwner
+    {
+    public:
+        JobOwner() = default;
+        // Its address is the identity, so a copy would be a different owner.
+        JobOwner(const JobOwner &) = delete;
+        JobOwner &operator=(const JobOwner &) = delete;
+    };
+
     // ngen_audio's one background thread. It runs submitted jobs one at a time in submission order,
     // hands each job's completion back to the game thread, and refills every registered Refillable
     // between jobs and every kRefillInterval while idle. Used from one game thread; the audio thread
@@ -39,8 +50,14 @@ namespace ngen::audio
         ~Worker();
 
         // `work` runs on the worker; `onDone` then runs on the game thread, in the next runCompleted.
-        // Both must be callable.
-        void submit(std::function<void()> work, std::function<void()> onDone);
+        // Both must be callable, and `owner` must outlive the job or discard it first.
+        void submit(JobOwner &owner, std::function<void()> work, std::function<void()> onDone);
+
+        // Once this returns, no job of `owner` is running or will run, and none of its completions
+        // will run. Waits for its job in progress to end; other owners' jobs and completions keep
+        // their order, and none of them runs here. Only what was submitted before it is cancelled.
+        // Called from the game thread, never from inside a job or a completion.
+        void discard(JobOwner &owner);
 
         // Runs every finished job's onDone, in submission order. A job submitted by an onDone runs
         // later, and its onDone in a later call.
@@ -56,7 +73,14 @@ namespace ngen::audio
     private:
         struct Job
         {
+            const JobOwner *owner = nullptr;
             std::function<void()> work;
+            std::function<void()> onDone;
+        };
+
+        struct Completion
+        {
+            const JobOwner *owner = nullptr;
             std::function<void()> onDone;
         };
 
@@ -66,13 +90,14 @@ namespace ngen::audio
         void runNextJob(std::unique_lock<std::mutex> &lock);
         void refillAll(std::unique_lock<std::mutex> &lock);
 
-        // Guards every member below. One condition variable serves both waits, the worker's for a
-        // job or the stop and removeRefillable's for a refill to end, so it is always notified with
-        // notify_all.
+        // Guards every member below. One condition variable serves every wait, the worker's for a job
+        // or the stop, removeRefillable's for a refill to end and discard's for a job to end, so it is
+        // always notified with notify_all.
         std::mutex mutex_;
         std::condition_variable changed_;
         std::deque<Job> pending_;
-        std::vector<std::function<void()>> completed_;
+        std::vector<Completion> completed_;
+        const JobOwner *running_ = nullptr; // the owner of the job whose work runs now, if any
         std::vector<Refillable *> refillables_; // null: removed, erased at the end of the next refill pass
         Refillable *refilling_ = nullptr; // the one whose refill() runs now, if any
         bool stopping_ = false;
