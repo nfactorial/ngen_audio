@@ -29,3 +29,6 @@ effect on each space press (rapid presses overlap), and `m` mutes and unmutes th
 
 - 3D attenuation and panning against a listener (Mixer).
 - Android and iOS: AAudio latency, the iOS audio session and its interruptions (Audio device).
+- Report a stream that ends early, on a decode read error or a loop rewind that reads nothing,
+  through the device's message sink rather than silently (Sound bank, Audio device; 3.D1, kept
+  silent for now).

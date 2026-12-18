@@ -1,7 +1,7 @@
 # Worker — Spec
 
 > - **Template:** v1 · **ID:** audio-worker
-> - **Status:** ready
+> - **Status:** built
 > - **Blocked by:** none
 > - **Background (not needed to build):** Feature: [ngen_audio](README.md) · Design: none · Technical: none · Inputs: none
 
@@ -22,10 +22,20 @@ thread.
 - The worker is used from one game thread. Jobs run one at a time, in the order submitted.
 - The game thread and the worker share a mutex and a condition variable; the audio thread never
   touches the worker.
-- Between jobs, and every `refillInterval` while idle, the worker calls `refill()` on every
+- Between jobs, and every `kRefillInterval` while idle, the worker calls `refill()` on every
   registered `Refillable`.
-- Destroying the worker stops the thread after the job in progress; jobs not yet started are
-  discarded and their completions never run.
+- A refill pass reaches every refillable registered throughout it: removing one mid-pass never
+  makes another miss that pass. A removed entry is nulled and erased at the end of the pass, so
+  adding the same object again before then appends a fresh entry.
+- Destroying the worker stops the thread after the job or refill in progress; jobs not yet started
+  are discarded and their completions never run, and nor do the completions of finished jobs that
+  `runCompleted` has not yet run.
+- The thread refers to the worker, so the worker is neither copyable nor movable; `create` returns
+  it in a `unique_ptr`.
+- The caller guarantees that the `work` and `onDone` it submits are callable, that a `Refillable` is
+  added at most once and outlives its registration, and that `removeRefillable` is not called from
+  inside that object's own `refill()`, which would wait on itself. Calling it from inside a job is
+  safe.
 
 ## Modules and interfaces
 
@@ -34,12 +44,15 @@ thread.
 Owns the thread, the pending jobs, the finished completions and the set of registered refillables.
 
 **Interface:**
-- `static std::expected<std::unique_ptr<Worker>, Error> create()`: starts the thread.
+- `[[nodiscard]] static std::expected<std::unique_ptr<Worker>, Error> create()`: starts the thread. It
+  never returns an error today: starting a thread fails only by throwing, which ngen doesn't catch.
 - `void submit(std::function<void()> work, std::function<void()> onDone)`: `work` runs on the
   worker; `onDone` then runs on the game thread, in the next `runCompleted`.
-- `void runCompleted()`: runs every finished job's `onDone`, in submission order.
+- `void runCompleted()`: runs every finished job's `onDone`, in submission order, with no lock held,
+  so an `onDone` may submit; that job runs later and its `onDone` in a later call.
 - `void addRefillable(Refillable&)`, `void removeRefillable(Refillable&)`: once `removeRefillable`
-  returns, the worker is not inside, and will not enter, that object's `refill()`.
+  returns, the worker is not inside, and will not enter, that object's `refill()`. Removing a
+  refillable that isn't registered does nothing.
 
 ### Refillable  (source/worker/refillable.h)
 
@@ -60,34 +73,8 @@ a virtual destructor and `virtual void refill() = 0`, called only on the worker 
 
 ## Tunables
 
+A compile-time constant, `kRefillInterval` in `worker.h`.
+
 | Knob | Range | Default | Final |
 |---|---|---|---|
-| `refillInterval` | 1–50 ms | 10 ms | |
-
-## Build
-
-**Milestone:** [First sounds](README.md)
-
-**Read first:** `CMakeLists.txt`.
-
-**Touchpoints:**
-
-| Path / symbol | Create / modify | Kind |
-|---|---|---|
-| source/worker/worker.h, worker.cpp, refillable.h | create | code |
-| CMakeLists.txt (sources added to `ngen_audio`) | modify | config |
-| tests/worker/… | create | code |
-
-**Fixed:** the interface above; each created file opens with
-`// Spec: audio-worker. Behaviour changes go through it.`
-**Free:** internal structure, the tests (timing-based tests wait on a condition with a generous
-timeout, never a fixed sleep as the assertion).
-**Guardrails:** `removeRefillable` waits for an in-progress `refill()` of that object to return
-before returning.
-
-**Done when:**
-- *Agent-checkable:* every requirement and acceptance criterion above is covered by a test; the
-  Windows checks pass.
-- *Human check:* none: proven by the milestone check.
-
-**Delegation:** deep implementer, full review. Thread lifetime and cross-thread ordering.
+| `kRefillInterval` | 1–50 ms | 10 ms | 10 ms |
