@@ -33,6 +33,9 @@ namespace
     class Console
     {
     public:
+        Console(const Console &) = delete;
+        Console &operator=(const Console &) = delete;
+
 #ifdef _WIN32
         Console() = default;
 
@@ -87,9 +90,6 @@ namespace
         termios saved_{};
         bool changed_ = false;
 #endif
-    public:
-        Console(const Console &) = delete;
-        Console &operator=(const Console &) = delete;
     };
 
     std::optional<std::vector<std::byte>> readFile(const std::string &path)

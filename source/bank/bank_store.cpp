@@ -63,7 +63,7 @@ namespace ngen::audio
     } // namespace
 
     // A bank's state. The worker's job writes `loaded`, `reservedBytes` and `result` while the bank is
-    // Loading and the game thread leaves them alone until the job's onDone; everything else is the
+    // Loading and the game thread leaves them alone until the job's onDone, or until the store's destructor has discarded the job; everything else is the
     // game thread's.
     struct BankStore::BankRecord
     {
