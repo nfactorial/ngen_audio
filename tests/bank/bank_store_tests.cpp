@@ -1,6 +1,7 @@
 // Spec: sound-bank. Behaviour changes go through it.
 #include "bank/bank_store.h"
-#include "bank/test_sound_data.h"
+#include "common/test_sound_data.h"
+#include "common/wait_until.h"
 
 #include <gtest/gtest.h>
 
@@ -21,11 +22,10 @@ using namespace ngen::audio;
 using namespace std::chrono_literals;
 using ngen::ErrorCode;
 using ngen::Handle;
+using ngen::audio::test::waitUntil;
 
 namespace
 {
-    // Generous, so a loaded machine never fails a test that would pass.
-    constexpr auto kTimeout = 10s;
     constexpr size_t kBytesPerFrame = sizeof(float);
 
     void putU16(std::vector<std::byte> &out, const uint16_t value)
@@ -82,20 +82,6 @@ namespace
     BankEntry wavEntry(const std::vector<std::byte> &wav)
     {
         return BankEntry{.source = std::span<const std::byte>(wav), .format = SoundFormat::Wav};
-    }
-
-    bool waitUntil(const std::function<bool()> &condition)
-    {
-        const auto deadline = std::chrono::steady_clock::now() + kTimeout;
-        while (!condition())
-        {
-            if (std::chrono::steady_clock::now() >= deadline)
-            {
-                return false;
-            }
-            std::this_thread::sleep_for(1ms);
-        }
-        return true;
     }
 
     class BankStoreTest : public ::testing::Test

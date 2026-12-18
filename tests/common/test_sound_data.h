@@ -1,4 +1,4 @@
-// Spec: sound-bank. Behaviour changes go through it.
+// Test helpers shared by the audio tests. Behaviour changes go through the spec of the thing under test.
 #pragma once
 
 #include <ngen/audio/bank.h>

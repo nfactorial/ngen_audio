@@ -1,7 +1,7 @@
-// Spec: sound-bank. Behaviour changes go through it.
+// Test helpers shared by the audio tests: embedded sample sounds and a ReadCallback over them.
 // Generated with ffmpeg: a 440 Hz sine, 0.2 s. The Ogg Vorbis is mono at 48 kHz (libvorbis -q:a 0),
 // the MP3 is mono at 44.1 kHz (libmp3lame, 32 kbit/s).
-#include "bank/test_sound_data.h"
+#include "common/test_sound_data.h"
 
 #include <algorithm>
 #include <cstdint>

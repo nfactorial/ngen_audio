@@ -1,6 +1,6 @@
 add_executable(ngen_audio_tests
     bank/bank_store_tests.cpp
-    bank/test_sound_data.cpp
+    common/test_sound_data.cpp
     device/device_tests.cpp
     device/fake_backend.cpp
     mixer/mixer_allocation_tests.cpp
@@ -23,7 +23,7 @@ gtest_discover_tests(ngen_audio_tests)
 # Tests that play through the system's real output device, labelled `device` so a machine without one
 # can leave them out (ctest -LE device).
 add_executable(ngen_audio_device_tests
-    bank/test_sound_data.cpp
+    common/test_sound_data.cpp
     device/audio_device_output_tests.cpp
 )
 target_include_directories(ngen_audio_device_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

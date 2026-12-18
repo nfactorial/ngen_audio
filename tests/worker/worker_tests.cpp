@@ -1,4 +1,5 @@
 // Spec: audio-worker. Behaviour changes go through it.
+#include "common/wait_until.h"
 #include "worker/worker.h"
 
 #include <gtest/gtest.h>
@@ -13,27 +14,10 @@
 
 using namespace ngen::audio;
 using namespace std::chrono_literals;
+using ngen::audio::test::waitUntil;
 
 namespace
 {
-    // Generous, so a loaded machine never fails a test that would pass.
-    constexpr auto kTimeout = 10s;
-
-    // Polls `condition` until it holds or kTimeout passes; returns whether it held.
-    bool waitUntil(const std::function<bool()> &condition)
-    {
-        const auto deadline = std::chrono::steady_clock::now() + kTimeout;
-        while (!condition())
-        {
-            if (std::chrono::steady_clock::now() >= deadline)
-            {
-                return false;
-            }
-            std::this_thread::sleep_for(1ms);
-        }
-        return true;
-    }
-
     std::unique_ptr<Worker> makeWorker()
     {
         auto worker = Worker::create();

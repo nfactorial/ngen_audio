@@ -1,7 +1,8 @@
 // Spec: audio-device. Behaviour changes go through it.
 #include <ngen/audio/audio_device.h>
 
-#include "bank/test_sound_data.h"
+#include "common/test_sound_data.h"
+#include "common/wait_until.h"
 
 #include <gtest/gtest.h>
 
@@ -16,30 +17,20 @@
 using namespace ngen::audio;
 using namespace std::chrono_literals;
 using ngen::Handle;
+using ngen::audio::test::waitUntil;
 
 namespace
 {
-    // Generous, so a loaded machine never fails a test that would pass.
-    constexpr auto kTimeout = 10s;
-
-    // Calls update() about every 10 ms, as a game's frames would, until `condition` holds; false if it
-    // never does.
+    // Calls update() about every millisecond, as a game's frames would, until `condition` holds; false
+    // if it never does.
     bool updateUntil(AudioDevice &device, const std::function<bool()> &condition)
     {
-        const auto deadline = std::chrono::steady_clock::now() + kTimeout;
-        for (;;)
-        {
-            device.update();
-            if (condition())
+        return waitUntil(
+            [&]
             {
-                return true;
-            }
-            if (std::chrono::steady_clock::now() >= deadline)
-            {
-                return false;
-            }
-            std::this_thread::sleep_for(10ms);
-        }
+                device.update();
+                return condition();
+            });
     }
 } // namespace
 
