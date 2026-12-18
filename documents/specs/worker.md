@@ -102,7 +102,8 @@ uses this in place of polling `runCompleted()`.
   running or will run, and no completion of that owner's will run, whether pending, finished or
   not yet collected. It waits for the owner's job in progress to end; other owners' jobs and
   completions are left as they were, in order, and it runs none of them. Called from the game
-  thread, never from inside a job or a completion."
+  thread, never from inside a job or a completion. It cancels only what was submitted before it:
+  the owner may submit again afterwards, and those jobs run as usual."
 - **Replace** (Constraints, the caller's guarantees): "The caller guarantees that the `work` and
   `onDone` it submits are callable," with "The caller guarantees that the `work` and `onDone` it
   submits are callable, that a `JobOwner` outlives its jobs or is discarded first,"
@@ -111,6 +112,11 @@ uses this in place of polling `runCompleted()`.
   pending job never runs; the next `runCompleted` runs B's completion and none of A's."
 - **Add** (Worker › Acceptance): "A completion of owner A that finished before `discard(A)` never
   runs, though `runCompleted` had not run it."
+- **Add** (Worker › Acceptance): "With jobs submitted in the order A1, B1, A2, B2 and A1 running,
+  `discard(A)` leaves B1 and B2, which run in that order, and their completions run in that order
+  at the next `runCompleted`."
+- **Add** (Worker › Acceptance): "A job owner A submits after `discard(A)` has returned runs, and so
+  does its completion."
 - **Replace** (Sound bank › BankStore › Interface): "`~BankStore()`: waits for loads still on the
   worker, by calling the worker's `runCompleted()` every millisecond until each has finished, then
   removes the streams from the worker and frees every bank." with "`~BankStore()`: discards its
