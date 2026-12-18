@@ -43,11 +43,19 @@ directly.
 - Every gain change (voice, bus, master) ramps linearly to its target over `rampFrames`
   frames. A voice that is stopped ramps to silence over `rampFrames`, then ends. A voice that is
   stolen ends at once, because its slot is needed in the same block.
-- Pan is in [−1, 1]. A mono source is panned with constant power (gain L = cos θ, R = sin θ,
-  θ = (pan + 1)·π/4). A stereo source is balanced: pan < 0 scales R by (1 + pan), pan > 0
-  scales L by (1 − pan).
-- Pitch is a playback-rate ratio, clamped to [`pitchMin`, `pitchMax`]. Pitch ≠ 1 resamples
-  with linear interpolation; pitch 1 reads frames directly.
+- Pan is clamped to [−1, 1]. A mono source is panned with constant power (gain L = cos θ,
+  R = sin θ, θ = (pan + 1)·π/4). A stereo source is balanced: pan < 0 scales R by (1 + pan),
+  pan > 0 scales L by (1 − pan).
+- Pitch is a playback-rate ratio, clamped to [`pitchMin`, `pitchMax`]. A voice's position is
+  fractional; each output frame is linearly interpolated between the two source frames around it,
+  and the position advances by the pitch. Past the last frame, a non-looping voice reads 0 and a
+  looping voice reads from frame 0, so a loop interpolates from its last frame into its first.
+- Voices are summed with no limiter; the output may exceed ±1, and the output stage clips it.
+- The caller guarantees: bus indices below `busCount`, 1 or 2 channels, finite volumes, pitches
+  and pans. The mixer checks none of these on the audio thread.
+- No event is ever lost: the event queue holds 2 × `maxVoices` + `queueCapacity` events, which is
+  more than can be pending, because each voice handle the caller holds ends once and each
+  `ReleaseBank` command releases once.
 
 ## Modules and interfaces
 
@@ -58,10 +66,13 @@ reporting what ended. It owns the voice slots, the bus gains and both queues.
 
 **Interface:**
 - `Mixer(const MixerDesc&)`: `MixerDesc { uint32_t busCount; uint32_t maxVoices; uint32_t queueCapacity; }`.
-  Allocates every slot and both queues. All buses and the master start at volume 1.
+  The command queue holds `queueCapacity` commands, the event queue 2 × `maxVoices` + `queueCapacity`
+  events. Allocates every slot and both queues. All buses and the master start at volume 1.
 - `bool send(const MixerCommand&)` (game thread): queues a command; false when the queue is full,
   and the command is not queued.
 - `bool receive(MixerEvent&)` (game thread): takes the oldest event; false when there is none.
+- `uint64_t underrunCount() const` (game thread): how many runs of underrun blocks streamed voices
+  have had since construction; a cumulative atomic count.
 - `void render(std::span<float> output)` (audio thread): `output.size()` is 2 × frame count. Applies
   every queued command in order, then writes the mixed block, overwriting `output`.
 
@@ -77,10 +88,10 @@ reporting what ended. It owns the voice slots, the bus gains and both queues.
 - `VoiceEnded { Handle<Voice> voice; EndReason reason; }`, `EndReason` = `Finished`, `Stopped`,
   `Stolen`, `Dropped` (never started), `Released` (by `ReleaseBank`).
 - `BankReleased { uint64_t bankId; }`: after it, the mixer holds no pointer into that bank.
-- `StreamUnderrun { Handle<Voice> voice; }`: once per run of underrun blocks.
 
 **Requirements:**
-- A command naming a voice the mixer doesn't hold is ignored.
+- `Play` names a non-null voice handle no current voice holds (the caller guarantees it). A
+  `Stop`, `SetVolume`, `SetPitch` or `SetPan` naming a voice the mixer doesn't hold is ignored.
 - `Play`, in order:
   1. If `maxConcurrent` > 0 and that many voices of `soundId` are playing: `Ignore` drops the new
      play; `StopOldest` ends the oldest of them (`Stolen`); `StopQuietest` ends the quietest of
@@ -95,8 +106,7 @@ reporting what ended. It owns the voice slots, the bus gains and both queues.
   block is silence and the voice keeps its place; when the buffer is marked ended and drained,
   the voice ends with `Finished`.
 - Every voice that ends emits exactly one `VoiceEnded`.
-- When the event queue is full, `render` drops the event, and counts drops in
-  `droppedEvents()` (game thread reads it).
+- A streamed voice's underrun counts once in `underrunCount` per run of blocks it underruns in.
 
 **Acceptance:**
 - One mono voice of constant 0.5, volume 1, pan 0, bus and master 1: after the ramp, each output
@@ -112,9 +122,13 @@ reporting what ended. It owns the voice slots, the bus gains and both queues.
   `rampFrames` frames, then stays 0.
 - `Stop`: the voice ramps to silence over `rampFrames` frames, then emits `VoiceEnded { Stopped }`.
 - `ReleaseBank`: every voice of that bank emits `Released`, then one `BankReleased`, in that order.
+- Two mono voices of constant 0.8 at pan 0 sum to 2 · 0.8 · cos(π/4) ≈ 1.1314 per sample, unclipped.
+- A non-looping mono sound [0, 1] at pitch 0.5: output frames are 0, 0.5, 1, 0.5, then the voice ends.
+- The same sound looping at pitch 0.5: output frames are 0, 0.5, 1, 0.5, 0, 0.5, ….
+- Pan 3 gives the same output as pan 1.
 - Pitch 2 on a 100-frame resident sound: the voice ends after 50 output frames.
-- An empty `StreamBuffer` gives a silent block and one `StreamUnderrun`; refilled, the voice
-  plays, and a later underrun emits another.
+- An empty `StreamBuffer` gives a silent block and adds 1 to `underrunCount`; refilled, the
+  voice plays, and a later underrun adds 1 more.
 
 ### StreamBuffer  (source/mixer/stream_buffer.h, source/mixer/stream_buffer.cpp)
 
@@ -128,6 +142,9 @@ reader thread, and an end-of-stream mark. It owns its storage.
 - Reader: `uint32_t read(std::span<float>)` (whole frames; returns frames read), `bool ended() const`
   (marked ended and empty), `void reset()` is not offered: a buffer serves one stream.
 - `uint32_t channels() const`, `uint32_t capacityFrames() const`.
+- The caller guarantees `channels` is 1 or 2, `capacityFrames` above 0, and every span a whole
+  number of frames. `markEnded` again does nothing; a `write` after `markEnded` writes nothing and
+  returns 0.
 
 **Requirements:**
 - Read and write never block, allocate or lock; they synchronise with acquire/release atomics only.
@@ -172,7 +189,9 @@ slots are sized in the constructor. Commands are applied before mixing, so a `Pl
 sent before one `render` both take effect in it.
 
 **Done when:**
-- *Agent-checkable:* every requirement and acceptance criterion above is covered by a test; the
+- *Agent-checkable:* every requirement and acceptance criterion above is covered by a test; a test
+  counts allocations (through a replaced global `operator new`) across many `render` calls after
+  construction, covering play, stop, stealing and `ReleaseBank`, and finds none; the
   Windows checks pass (macOS checked when work moves there).
 - *Human check:* none: the mixer has no output of its own; the milestone check hears it.
 

@@ -28,7 +28,9 @@ following the default output device; voice handles; the message sink.
   2 × `maxVoices` live handles. A voice handle stays live until `update()` takes its `VoiceEnded`.
 - `play` never fails loudly: when it can't play (a sound not `Ready`, a stale handle, a full queue,
   no handle left), it returns a null handle and reports why to the sink. A null or stale voice
-  handle passed to a control is ignored.
+  handle passed to a control is ignored. A control or `play` given a volume, pitch or pan that
+  is not finite is ignored and reported as a warning; finite values are passed on, the mixer
+  clamping pan and pitch.
 - A streamed sound's play starts reading its stream from where it is; playing it again while its
   voice lives stops that voice first.
 - ngen_audio prints nothing: diagnostics go to the message sink, and with none set are discarded.
@@ -50,8 +52,8 @@ The public class; forwards to `DeviceImpl` held by `unique_ptr`. Move-only.
   multiplied with the entry's volume.
 - `void stop(Handle<Voice>)`, `setVolume`, `setPitch`, `setPan(Handle<Voice>, float)`, `bool isPlaying(Handle<Voice>) const`.
 - `void setBusVolume(BusId, float)`, `void setMasterVolume(float)`.
-- `void update()`: runs the worker's completions, takes every mixer event (freeing ended voice
-  handles, releasing banks, reporting underruns and dropped events), and handles device notifications.
+- `void update()`: runs the worker's completions, retries pending bank releases, takes every mixer event (freeing ended voice
+  handles, releasing banks, reporting a warning when `underrunCount` has grown), and handles device notifications.
 
 ### AudioBackend  (source/device/audio_backend.h)
 

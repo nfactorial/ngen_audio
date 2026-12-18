@@ -36,7 +36,9 @@ new); an archive or bank file format; other formats.
   loading. A bank that would exceed it fails with `ErrorCode::OutOfMemory`, and frees what it took.
 - A looping streamed sound loops in its decoder: at the end it seeks to frame 0 and keeps writing,
   so the stream never ends.
-- Unloading never frees memory the mixer may read: it sends `ReleaseBank`, and frees on `BankReleased`.
+- Unloading never frees memory the mixer may read: it sends `ReleaseBank`, and frees on
+  `BankReleased`. When the mixer's command queue is full, the bank stays pending release and
+  `retryReleases()` sends it again, until the mixer accepts it.
 
 ## Modules and interfaces
 
@@ -57,6 +59,8 @@ game thread, using the worker for decoding and the mixer for releasing.
 - `const SoundInfo* sound(Handle<Sound>) const`: for a sound in a `Ready` bank, its `SoundSource`
   for the mixer, bus, settings, `soundId` and `bankId`; nullptr otherwise.
 - `void onBankReleased(uint64_t bankId)`: frees that bank's memory.
+- `void retryReleases()`: sends `ReleaseBank` for each bank pending release whose send was
+  rejected; called once a frame.
 
 **Public types** (`include/ngen/audio/bank.h`, namespace `ngen::audio`):
 - `BankEntry { SoundData source; SoundFormat format; bool streamed = false; BusId bus; float volume = 1; uint32_t maxConcurrent = 0; LimitPolicy onLimit = LimitPolicy::StopOldest; int32_t priority = 0; bool looping = false; }`
@@ -83,6 +87,8 @@ game thread, using the worker for decoding and the mixer for releasing.
 - A bank with one valid and one corrupt entry fails, naming entry 1.
 - `unload` of a `Ready` bank: `state` returns `InvalidArgument` at once; its memory is counted until
   `onBankReleased`, then not.
+- `unload` while the mixer's command queue is full: the bank's memory stays counted; once there
+  is room, `retryReleases` sends the release, and after `onBankReleased` it is freed.
 - `unload` while `Loading`: when the load finishes, its memory is freed and nothing becomes `Ready`.
 - A streamed Ogg entry from a `ReadCallback` becomes `Ready` with a stream whose buffer holds its
   first frames; a looping one keeps refilling past its end.
