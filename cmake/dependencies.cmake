@@ -11,6 +11,17 @@ FetchContent_Declare(ngen_core
 )
 FetchContent_MakeAvailable(ngen_core)
 
+# miniaudio: the decoders for the sound bank. Only its sources are wanted, so its own CMake project
+# (examples, tests) is skipped by pointing SOURCE_SUBDIR at a directory that has none. Its extras/
+# folder carries stb_vorbis, which miniaudio uses to decode Ogg Vorbis.
+FetchContent_Declare(miniaudio
+    GIT_REPOSITORY https://github.com/mackron/miniaudio.git
+    GIT_TAG        0.11.26
+    GIT_SHALLOW    TRUE
+    SOURCE_SUBDIR  no_cmake_project
+)
+FetchContent_MakeAvailable(miniaudio)
+
 # GoogleTest and GoogleMock, for the unit tests.
 if (NGEN_BUILD_TESTS)
     set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)

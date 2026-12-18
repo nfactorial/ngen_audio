@@ -15,6 +15,9 @@ if (NGEN_BUILD_TESTS)
 endif()
 
 add_library(ngen_audio STATIC
+    source/bank/bank_store.cpp
+    source/bank/sound_decoder.cpp
+    source/bank/sound_stream.cpp
     source/mixer/mixer.cpp
     source/mixer/stream_buffer.cpp
     source/worker/worker.cpp
@@ -25,6 +28,8 @@ target_include_directories(ngen_audio
     PUBLIC include
     PRIVATE source
 )
+# miniaudio is an implementation detail: its headers stay off the public include path.
+target_include_directories(ngen_audio SYSTEM PRIVATE ${miniaudio_SOURCE_DIR})
 target_link_libraries(ngen_audio PUBLIC ngen::core)
 
 if (NGEN_BUILD_TESTS)
