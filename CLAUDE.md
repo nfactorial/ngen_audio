@@ -9,8 +9,8 @@ Work follows the nfx workflow (https://github.com/nfactorial/nfx-workflow): spec
 
 `ngen::Error` and the handle types come from ngen_core, fetched with `FetchContent` (see
 `cmake/dependencies.cmake`). To work on ngen_core alongside this repo, configure with
-`-DFETCHCONTENT_SOURCE_DIR_NGEN_CORE=E:/dev/ngen/ngen_core` (or a local, uncommitted
-`CMakeUserPresets.json` that sets it), so CMake uses the local checkout instead of the pinned tag.
+`-DFETCHCONTENT_SOURCE_DIR_NGEN_CORE=<path to your ngen_core checkout>` (or a local,
+uncommitted `CMakeUserPresets.json` that sets it), so CMake uses the local checkout instead of the pinned tag.
 
 The audio thread is real-time: code it runs never allocates, locks, waits or does file I/O. The
 game thread reaches it only through a lock-free command queue.
