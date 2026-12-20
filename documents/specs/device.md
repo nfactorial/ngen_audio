@@ -117,13 +117,13 @@ Implementations, both `final`:
 - Each reroute notice is reported as one warning at the next `update()`.
 - Playing a streamed sound twice before `update()`: the first voice ends `Stolen` and its handle is
   freed at the next `update()`; the second plays.
-- With a streamed sound whose decoder read fails partway, the next `update()` after the failure sends
-  exactly one warning naming the entry index and the miniaudio call; later `update()` calls send
-  none for it.
+- With a looping streamed sound whose rewind to the start fails, the next `update()` after the
+  failure sends exactly one warning naming the entry index and the miniaudio call; later `update()`
+  calls send none for it.
 - A streamed sound fails, its bank is unloaded and the mixer releases it before the next `update()`:
   that `update()` sends exactly one warning for it.
-- After a streamed sound's decoder read fails partway, its voice ends once the frames already
-  buffered have been read, as it does at a normal end.
+- After a streamed sound's stream ends early, its voice ends once the frames already buffered have
+  been read, as it does at a normal end.
 - (its own executable, label `device`) Creating a device on the real default output, playing a 0.2 s
   sound to its end and destroying the device sends nothing to the message sink.
 

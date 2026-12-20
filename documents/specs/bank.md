@@ -135,11 +135,9 @@ it decodes and the game thread releases.
   `runCompleted`, not during the destructor.
 - A streamed entry with `onLimit` `Ignore` gets a `SoundInfo` with `maxConcurrent` 1 and `onLimit`
   `StopOldest`.
-- A streamed sound whose encoded bytes are corrupted partway, so the decoder's read fails there, is
-  reported once by `takeStreamFailures`, naming its entry index and the miniaudio call and result; a
-  second call reports nothing.
-- A looping streamed sound whose seek to frame 0 fails at its end is reported once, as having failed
-  to rewind.
+- A looping streamed sound whose seek to frame 0 fails at its end is reported once by
+  `takeStreamFailures`, as having failed to rewind, naming its entry index and the miniaudio call
+  and result; a second call reports nothing.
 - A looping streamed sound whose `ReadCallback` returns 0 frames after a seek to 0 is reported once,
   as having read nothing after rewinding.
 - A non-looping streamed sound that reaches its end normally is never reported.
@@ -181,6 +179,10 @@ full. It is a `final` `Refillable`, and owns both.
   stream that has ended early does nothing on later refills.
 - `std::optional<std::string> takeFailure()` (game thread): why the stream ended early, the first
   time it is asked after that; nothing before and nothing after.
+
+**Acceptance:**
+- A stream whose `PcmSource` fails a read partway marks its buffer ended after the frames already
+  read, and `takeFailure()` gives the failing call and its result once, then nothing.
 
 ## Tunables
 
