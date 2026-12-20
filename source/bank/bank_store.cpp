@@ -236,6 +236,15 @@ namespace ngen::audio
 
     void BankStore::takeStreamFailures(const StreamFailureCallback &callback)
     {
+        // The callback may reach the game's sink, which may load a bank and rehash `records_`, so it runs
+        // only after the scan.
+        struct Failure
+        {
+            Handle<Sound> sound;
+            size_t entryIndex;
+            std::string reason;
+        };
+        std::vector<Failure> failures;
         for (auto &[id, record] : records_)
         {
             // A bank still loading belongs to its job; a failed one holds nothing.
@@ -252,9 +261,13 @@ namespace ngen::audio
                 }
                 if (const auto reason = stream->takeFailure())
                 {
-                    callback(record->sounds[i], i, *reason);
+                    failures.push_back({record->sounds[i], i, *reason});
                 }
             }
+        }
+        for (const Failure &failure : failures)
+        {
+            callback(failure.sound, failure.entryIndex, failure.reason);
         }
     }
 
