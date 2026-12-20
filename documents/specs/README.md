@@ -23,19 +23,13 @@ without audio hardware. It depends on ngen_core and nothing of the renderer's.
 ### Milestone: Sturdier first sounds
 
 Check: a fresh clone configures and builds with the plain `windows` and `macos` presets, and
-`first_sounds` given a truncated Ogg as its music prints a warning when the music ends early.
+`first_sounds` given an Ogg whose audio is corrupted partway through as its music prints one
+warning when the music stops.
 
 - Publish ngen_core: `cmake/dependencies.cmake` pins `https://github.com/nfactorial/ngen_core.git`
   at `v0.1.0`, which doesn't exist, so a fresh checkout configures only with a local
   `FETCHCONTENT_SOURCE_DIR_NGEN_CORE`. Push it and tag `v0.1.0`, or point the URL at where it
   lives (concerns no spec; E.F1).
-- Reject a sound bank entry whose volume isn't finite: the store accepts +inf today, which the
-  device guards against only at `play` (Sound bank; 7.F1).
-- Report a stream that ends early, on a decode read error or a loop rewind that reads nothing,
-  through the device's message sink rather than silently (Sound bank, Audio device; 3.D1).
-- Say in CLAUDE.md how an identity-only type such as `JobOwner`, compared by address, declares its
-  copies: the ownership rules cover only interfaces, resource owners and scope guards (concerns no
-  spec; 6.F1).
 
 ### Milestone: 3D sound
 

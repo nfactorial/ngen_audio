@@ -75,6 +75,8 @@ already guarantees instead of re-checking it defensively.
   forward-declared in the header) declares its destructor and move operations in the header and
   defaults them in the `.cpp`, where `Impl` is complete. It deletes its copies. That is the only
   reason such a class declares any of them.
+- A type with identity only, compared or registered by its address (as the worker's `JobOwner`),
+  owns nothing but must stay where it is: it deletes its copies, which leaves it unmovable too.
 - Ownership is `std::unique_ptr` or a value member; non-owning access is a reference, or a raw
   pointer when it may be null. No `shared_ptr` unless ownership is truly shared, and no bare `new`
   outside a private-constructor factory that wraps it at once in a `unique_ptr`.

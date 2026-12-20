@@ -153,3 +153,40 @@ It is a `Refillable`, and owns both.
 | Knob | Range | Default | Final |
 |---|---|---|---|
 | `streamBufferFrames` (per stream) | 4 800–96 000 | 24 000 (0.5 s) | |
+
+## Pending changes
+
+### Reject non-finite entry volumes  [ready]
+
+**Blocked by:** none
+**Milestone:** [Sturdier first sounds](README.md)
+
+**Brief:** `load` rejects an entry whose volume is infinite, as it already rejects one below 0 or
+NaN, so no bank can hold a volume the device would have to guard against at `play`.
+
+**Changes:**
+- **Replace** (BankStore › Requirements): "volume below 0 or NaN." with "volume below 0 or not
+  finite (NaN or infinite)."
+- **Add** (BankStore › Acceptance): "`load` with an entry whose volume is +infinity returns
+  `InvalidArgument` naming that entry's index, and creates no bank."
+
+**Read first:** `source/bank/bank_store.cpp` (`load`'s validation), `tests/bank/bank_store_tests.cpp`.
+
+**Touchpoints:**
+
+| Path / symbol | Create / modify | Kind |
+|---|---|---|
+| source/bank/bank_store.cpp (`load`) | modify | code |
+| tests/bank/bank_store_tests.cpp | modify | code |
+
+**Fixed:** the error code and the entry index in its message, as for the other volume errors.
+**Free:** the message's wording.
+**Guardrails:** every existing test keeps what it checks (`T-kept-tests`).
+
+**Done when:**
+- *Agent-checkable:* the acceptance criterion above is covered by a test, and the Windows checks pass.
+- *Human check:* none.
+
+**Delegation:** Sonnet implementer, light review. One validation branch, nothing relies on it.
+
+### Report a stream that ends early (in [Audio device](device.md))

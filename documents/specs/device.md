@@ -124,3 +124,70 @@ failed miniaudio call.
   every other file includes their headers only.
 - `maError(call, result)` (`source/miniaudio_error.h`): an `Error` naming the miniaudio call and its
   result.
+
+## Pending changes
+
+### Report a stream that ends early  [ready]
+
+**Blocked by:** [Sound bank](bank.md)
+**Milestone:** [Sturdier first sounds](README.md)
+
+**Brief:** A stream that stops before its end (a decode read error, or a looping stream that reads 0
+frames right after rewinding to its start) is no longer silent: its stream records why it stopped,
+and the next `update()` reports it to the message sink as one warning naming the sound. The sound
+still ends as before; only the report is new.
+
+**Changes:**
+- **Replace** (Sound bank › Constraints): "A decode read error ends a stream, and so does a looping
+  stream that reads 0 frames right after seeking to 0; neither is reported." with "A decode read
+  error ends a stream, and so does a looping stream that reads 0 frames right after seeking to 0.
+  The stream records why, once, for the game thread: the miniaudio call and its result for a read
+  error, or that the looping stream read nothing after rewinding. The worker thread writes it and
+  publishes it with a release store; the game thread reads it after an acquire load, so the record
+  is never read half-written."
+- **Add** (Sound bank › BankStore › Interface): "`takeStreamFailures(callback)`: calls `callback`
+  once for each stream that has ended early since the last call, with the sound's handle, its
+  entry index and the reason, on the game thread. A stream is reported once, however often this is
+  called."
+- **Add** (Sound bank › BankStore › Acceptance): "A streamed sound whose `ReadCallback` read fails
+  partway is reported once by `takeStreamFailures`, naming its entry index and the miniaudio call
+  and result; a second call reports nothing."
+- **Add** (Sound bank › BankStore › Acceptance): "A looping streamed sound whose `ReadCallback`
+  returns 0 frames after a seek to 0 is reported once, as having read nothing after rewinding."
+- **Add** (Sound bank › BankStore › Acceptance): "A non-looping streamed sound that reaches its end
+  normally is never reported."
+- **Add** (Constraints, after the reroute bullet): "A stream that ends early is reported to the sink
+  as one warning at the next `update()`, naming the call (`update`), the sound's bank entry index
+  and the reason; a stream is reported once."
+- **Add** (Audio device › Acceptance): "With a streamed sound whose read fails partway, the next
+  `update()` after the failure sends exactly one warning naming the entry index and the miniaudio
+  call; later `update()` calls send none for it."
+
+**Read first:** [Sound bank](bank.md), `source/bank/sound_stream.h` and `.cpp` (`refill`),
+`source/bank/bank_store.h` and `.cpp`, `source/device/device_impl.cpp` (`update`),
+`tests/common/test_sound_data.h` (`callbackOver`).
+
+**Touchpoints:**
+
+| Path / symbol | Create / modify | Kind |
+|---|---|---|
+| source/bank/sound_stream.h, .cpp (`refill`, the failure record) | modify | code |
+| source/bank/bank_store.h, .cpp (`takeStreamFailures`) | modify | code |
+| source/device/device_impl.cpp (`update`) | modify | code |
+| tests/bank/bank_store_tests.cpp, tests/device/device_tests.cpp | modify | code |
+
+**Fixed:** the record is written by the worker thread and read by the game thread only; the audio
+thread neither writes nor reads it. One record per stream, kept after it is reported so it is
+reported once. The warning names `update`, the entry index and the reason.
+**Free:** the record's type, how the store finds failed streams, and the wording beyond the names
+above.
+**Guardrails:** the audio thread's code is untouched. Every existing test keeps what it checks
+(`T-kept-tests`).
+
+**Done when:**
+- *Agent-checkable:* each acceptance criterion above is covered by a test; the Windows checks pass.
+- *Human check:* with an Ogg whose audio pages are overwritten with garbage partway through as its
+  music, `first_sounds` prints one warning when the music stops. If stb_vorbis plays such a file
+  without a read error, the implementer says so in its report.
+
+**Delegation:** Sonnet implementer, full review. It crosses the worker and game threads.
