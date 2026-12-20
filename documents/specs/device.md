@@ -27,6 +27,9 @@ following the default output device; voice handles; the message sink.
   reported to the message sink as a warning at the next `update()`. When the system stops the
   device, the next `update()` restarts it, reporting an error to the sink if that fails; a
   successful restart is not reported.
+- A stream that ends early (see [Sound bank](bank.md)) is reported to the sink as one warning at
+  the next `update()`, naming the call (`update`), the sound's bank entry index and the reason; a
+  stream is reported once.
 - Voice handles come from a `HandlePool<Voice>` on the game thread, holding at most
   2 × `maxVoices` live handles. A voice handle stays live until `update()` takes its `VoiceEnded`.
 - `play` never fails loudly: when it can't play, it returns a null handle and reports why to the
@@ -68,8 +71,11 @@ The public class; forwards to `DeviceImpl` held by `unique_ptr`. Move-only.
   entry's.
 - `void stop(Handle<Voice>)`, `setVolume`, `setPitch`, `setPan(Handle<Voice>, float)`, `bool isPlaying(Handle<Voice>) const`.
 - `void setBusVolume(BusId, float)`, `void setMasterVolume(float)`.
-- `void update()`: runs the worker's completions, retries pending bank releases, takes every mixer event (freeing ended voice
-  handles, releasing banks, reporting a warning when `underrunCount` has grown), and handles device notifications.
+- `void update()`: runs the worker's completions, retries pending bank releases, reports the streams
+  that have ended early, takes every mixer event (freeing ended voice handles, releasing banks,
+  reporting a warning when `underrunCount` has grown), and handles device notifications. It collects
+  stream failures before it handles the mixer's events, so a stream whose bank is released in the
+  same `update()` is still reported.
 
 ### AudioBackend  (source/device/audio_backend.h)
 
@@ -111,6 +117,13 @@ Implementations, both `final`:
 - Each reroute notice is reported as one warning at the next `update()`.
 - Playing a streamed sound twice before `update()`: the first voice ends `Stolen` and its handle is
   freed at the next `update()`; the second plays.
+- With a streamed sound whose decoder read fails partway, the next `update()` after the failure sends
+  exactly one warning naming the entry index and the miniaudio call; later `update()` calls send
+  none for it.
+- A streamed sound fails, its bank is unloaded and the mixer releases it before the next `update()`:
+  that `update()` sends exactly one warning for it.
+- After a streamed sound's decoder read fails partway, its voice ends once the frames already
+  buffered have been read, as it does at a normal end.
 - (its own executable, label `device`) Creating a device on the real default output, playing a 0.2 s
   sound to its end and destroying the device sends nothing to the message sink.
 
@@ -124,82 +137,3 @@ failed miniaudio call.
   every other file includes their headers only.
 - `maError(call, result)` (`source/miniaudio_error.h`): an `Error` naming the miniaudio call and its
   result.
-
-## Pending changes
-
-### Report a stream that ends early  [ready]
-
-**Blocked by:** [Sound bank](bank.md)
-**Milestone:** [Sturdier first sounds](README.md)
-
-**Brief:** A stream that stops before its end (a decode read error, a looping stream whose rewind to
-its start fails, or one that reads 0 frames right after rewinding) is no longer silent: its stream records why it stopped,
-and the next `update()` reports it to the message sink as one warning naming the sound. The sound
-still ends as before; only the report is new.
-
-**Changes:**
-- **Replace** (Sound bank › Constraints): "A decode read error ends a stream, and so does a looping
-  stream that reads 0 frames right after seeking to 0; neither is reported." with "A decode read
-  error ends a stream, and so does a looping stream whose seek to frame 0 fails or that reads 0
-  frames right after it. The stream records why, once, for the game thread: the miniaudio call and
-  its result for a read error; that rewinding to the start failed (with the miniaudio call and
-  result where the decoder can give them); or that the looping stream read nothing after
-  rewinding. The buffer is still marked ended, so the voice ends once its buffered frames are read. The worker thread writes it and
-  publishes it with a release store; the game thread reads it after an acquire load, so the record
-  is never read half-written."
-- **Add** (Sound bank › BankStore › Interface): "`takeStreamFailures(callback)`: calls `callback`
-  once for each stream that has ended early since the last call, with the sound's handle, its
-  entry index and the reason, on the game thread. A stream is reported once, however often this is
-  called."
-- **Add** (Sound bank › BankStore › Acceptance): "A streamed sound whose encoded bytes are corrupted
-  partway, so the decoder's read fails there, is reported once by `takeStreamFailures`, naming its
-  entry index and the miniaudio call and result; a second call reports nothing." (`ReadCallback`
-  has no failure channel: its 0 means the end, so the error comes from the decoder.)
-- **Add** (Sound bank › BankStore › Acceptance): "A looping streamed sound whose seek to frame 0
-  fails at its end is reported once, as having failed to rewind."
-- **Add** (Sound bank › BankStore › Acceptance): "A looping streamed sound whose `ReadCallback`
-  returns 0 frames after a seek to 0 is reported once, as having read nothing after rewinding."
-- **Add** (Sound bank › BankStore › Acceptance): "A non-looping streamed sound that reaches its end
-  normally is never reported."
-- **Add** (Constraints, after the reroute bullet): "A stream that ends early is reported to the sink
-  as one warning at the next `update()`, naming the call (`update`), the sound's bank entry index
-  and the reason; a stream is reported once."
-- **Add** (Audio device › Interface, `update()`): "It collects stream failures before it handles
-  the mixer's events, so a stream whose bank is released in the same `update()` is still reported."
-- **Add** (Audio device › Acceptance): "With a streamed sound whose decoder read fails partway, the
-  next `update()` after the failure sends exactly one warning naming the entry index and the
-  miniaudio call; later `update()` calls send none for it."
-- **Add** (Audio device › Acceptance): "A streamed sound fails, its bank is unloaded and the mixer
-  releases it before the next `update()`: that `update()` sends exactly one warning for it."
-- **Add** (Audio device › Acceptance): "After a streamed sound's decoder read fails partway, its
-  voice ends once the frames already buffered have been read, as it does at a normal end."
-
-**Read first:** [Sound bank](bank.md), `source/bank/sound_stream.h` and `.cpp` (`refill`),
-`source/bank/bank_store.h` and `.cpp`, `source/device/device_impl.cpp` (`update`),
-`tests/common/test_sound_data.h` (`callbackOver`).
-
-**Touchpoints:**
-
-| Path / symbol | Create / modify | Kind |
-|---|---|---|
-| source/bank/sound_stream.h, .cpp (`refill`, the failure record) | modify | code |
-| source/bank/bank_store.h, .cpp (`takeStreamFailures`) | modify | code |
-| source/device/device_impl.cpp (`update`) | modify | code |
-| tests/bank/bank_store_tests.cpp, tests/device/device_tests.cpp | modify | code |
-
-**Fixed:** the record is written by the worker thread and read by the game thread only; the audio
-thread neither writes nor reads it. One record per stream, kept after it is reported so it is
-reported once. The warning names `update`, the entry index and the reason.
-**Free:** the record's type, how the store finds failed streams, and the wording beyond the names
-above.
-**Guardrails:** the audio thread's code is untouched. Every existing test keeps what it checks
-(`T-kept-tests`).
-
-**Done when:**
-- *Agent-checkable:* each acceptance criterion above is covered by a test; the Windows checks pass.
-- *Human check:* with an Ogg whose audio pages are overwritten with garbage partway through as its
-  music, `first_sounds` prints one warning once the corruption is reached, and the music stops. The
-  warning may come before the music audibly stops, since the buffered audio still plays. If stb_vorbis plays such a file
-  without a read error, the implementer says so in its report.
-
-**Delegation:** Sonnet implementer, full review. It crosses the worker and game threads.

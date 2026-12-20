@@ -47,8 +47,14 @@ new); an archive or bank file format; other formats.
   budget fails without being decoded whole. A resident sound's memory is trimmed to its size, so it
   holds what the budget counts. A sound of 0 frames is accepted.
 - A looping streamed sound loops in its decoder: at the end it seeks to frame 0 and keeps writing,
-  so the stream never ends. A decode read error ends a stream, and so does a looping stream that
-  reads 0 frames right after seeking to 0; neither is reported.
+  so the stream never ends. A decode read error ends a stream, and so does a looping stream whose
+  seek to frame 0 fails or that reads 0 frames right after it. The stream records why, once, for
+  the game thread: the decoder's error (the miniaudio call and its result) for a read error; that
+  rewinding to the start failed, with the decoder's error; or that the looping stream read nothing
+  after rewinding. The buffer is still marked ended, so the voice ends once its buffered frames are
+  read, and the stream writes nothing more. The worker thread writes the record and publishes it
+  with a release store; the game thread reads it after an acquire load, so the record is never read
+  half-written, and the audio thread neither writes nor reads it.
 - A bank's streams are registered with the worker once the bank is `Ready`, and removed from it
   before their memory is freed.
 - Unloading never frees memory the mixer may read: it sends `ReleaseBank`, and frees on
@@ -85,6 +91,11 @@ it decodes and the game thread releases.
 - `void onBankReleased(uint64_t bankId)`: frees that bank's memory.
 - `void retryReleases()`: sends `ReleaseBank` for each bank pending release whose send was
   rejected; called once a frame.
+- `takeStreamFailures(callback)`: calls `callback` once for each stream of a `Ready` bank that has
+  ended early since the last call, with the sound's handle (stale once its bank is unloaded), its
+  entry index and the reason, on the game thread, after it has scanned every bank, so the callback
+  may call back into the store. A stream is reported once, however often this is called; a stream
+  whose first fill failed is reported once its bank is `Ready`.
 
 **Public types** (`include/ngen/audio/bank.h`, namespace `ngen::audio`):
 - `BankEntry { SoundData source; SoundFormat format; bool streamed = false; BusId bus; float volume = 1; uint32_t maxConcurrent = 0; LimitPolicy onLimit = LimitPolicy::StopOldest; int32_t priority = 0; bool looping = false; }`
@@ -96,7 +107,7 @@ it decodes and the game thread releases.
 
 **Requirements:**
 - `load` returns `InvalidArgument`, naming the entry index, for: no entries; an empty memory span;
-  a `ReadCallback` missing `read` or `seek`; volume below 0 or NaN.
+  a `ReadCallback` missing `read` or `seek`; volume below 0 or not finite (NaN or infinite).
 - A bank whose decoding fails on any entry fails as a whole, with an error naming the entry and the
   miniaudio call and its result.
 - A bank is `Ready` once every resident sound is decoded and every stream has its first buffer
@@ -110,6 +121,8 @@ it decodes and the game thread releases.
   7 999 bytes its bank fails with `OutOfMemory`, and `state` returns that error.
 - After that failure, a bank of a 4 000-byte sound fits a budget of 7 999 bytes.
 - A bank with one valid and one corrupt entry fails, naming entry 1.
+- `load` with an entry whose volume is +infinity returns `InvalidArgument` naming that entry's
+  index, and creates no bank.
 - `unload` of a `Ready` bank: `state` returns `InvalidArgument` at once; its memory is counted until
   `onBankReleased`, then not.
 - `unload` while the mixer's command queue is full: the bank's memory stays counted; once there
@@ -122,71 +135,55 @@ it decodes and the game thread releases.
   `runCompleted`, not during the destructor.
 - A streamed entry with `onLimit` `Ignore` gets a `SoundInfo` with `maxConcurrent` 1 and `onLimit`
   `StopOldest`.
+- A streamed sound whose encoded bytes are corrupted partway, so the decoder's read fails there, is
+  reported once by `takeStreamFailures`, naming its entry index and the miniaudio call and result; a
+  second call reports nothing.
+- A looping streamed sound whose seek to frame 0 fails at its end is reported once, as having failed
+  to rewind.
+- A looping streamed sound whose `ReadCallback` returns 0 frames after a seek to 0 is reported once,
+  as having read nothing after rewinding.
+- A non-looping streamed sound that reaches its end normally is never reported.
+
+### PcmSource  (source/bank/pcm_source.h)
+
+Where a stream reads its decoded interleaved float frames from: an abstract class (deleted copies,
+virtual destructor) with one implementation in the library, `SoundDecoder`, and test doubles that
+fail on demand, since a miniaudio decoder rarely reports a read error.
+
+**Interface:**
+- `uint32_t channels() const`.
+- `[[nodiscard]] std::expected<uint32_t, Error> read(std::span<float>)`: reads up to
+  `size / channels()` whole frames and returns how many; 0 at the end.
+- `[[nodiscard]] std::expected<void, Error> seekToStart()`: back to frame 0.
 
 ### SoundDecoder  (source/bank/sound_decoder.h, source/bank/sound_decoder.cpp)
 
-Decodes one encoded sound to interleaved 48 kHz float with 1 or 2 channels, wrapping `ma_decoder`
-so that no miniaudio header leaves `source/`. It owns the `ma_decoder` and its read callback.
+A `final` `PcmSource` that decodes one encoded sound to interleaved 48 kHz float with 1 or 2
+channels, wrapping `ma_decoder` so that no miniaudio header leaves `source/`. It owns the
+`ma_decoder` and its read callback.
 
 **Interface:**
 - `[[nodiscard]] static std::expected<std::unique_ptr<SoundDecoder>, Error> create(const SoundData&, SoundFormat)`:
   fails, naming the miniaudio call and its result, when the data isn't the given format or the
   decoder can't be set up. A memory source must stay valid for the decoder's life.
-- `uint32_t channels() const`; `uint64_t lengthFrames() const`: the length in frames, or 0 when the
-  format can't tell without decoding it (Ogg Vorbis).
-- `[[nodiscard]] std::expected<uint32_t, Error> read(std::span<float>)`: reads up to
-  `size / channels()` whole frames and returns how many; 0 at the end.
-- `[[nodiscard]] std::expected<void, Error> seekToStart()`: back to frame 0.
+- `channels()`, `read` and `seekToStart` as `PcmSource` gives them; `uint64_t lengthFrames() const`:
+  the length in frames, or 0 when the format can't tell without decoding it (Ogg Vorbis).
 
 ### SoundStream  (source/bank/sound_stream.h, source/bank/sound_stream.cpp)
 
-A streamed sound: its decoder and the `StreamBuffer` the mixer reads, which `refill()` keeps full.
-It is a `Refillable`, and owns both.
+A streamed sound: its `PcmSource` and the `StreamBuffer` the mixer reads, which `refill()` keeps
+full. It is a `final` `Refillable`, and owns both.
 
 **Interface:**
-- `SoundStream(std::unique_ptr<SoundDecoder>, uint32_t bufferFrames, bool looping)`;
-  `StreamBuffer& buffer()`; `void refill()` reads from the decoder until the buffer is full or the
-  stream ends, allocating nothing. At the end of a non-looping sound it marks the buffer ended.
+- `SoundStream(std::unique_ptr<PcmSource>, uint32_t bufferFrames, bool looping)`;
+  `StreamBuffer& buffer()`; `void refill()` reads from the source until the buffer is full or the
+  stream ends, allocating nothing. At the end of a non-looping sound it marks the buffer ended. A
+  stream that has ended early does nothing on later refills.
+- `std::optional<std::string> takeFailure()` (game thread): why the stream ended early, the first
+  time it is asked after that; nothing before and nothing after.
 
 ## Tunables
 
 | Knob | Range | Default | Final |
 |---|---|---|---|
 | `streamBufferFrames` (per stream) | 4 800–96 000 | 24 000 (0.5 s) | |
-
-## Pending changes
-
-### Reject non-finite entry volumes  [ready]
-
-**Blocked by:** none
-**Milestone:** [Sturdier first sounds](README.md)
-
-**Brief:** `load` rejects an entry whose volume is infinite, as it already rejects one below 0 or
-NaN, so no bank can hold a volume the device would have to guard against at `play`.
-
-**Changes:**
-- **Replace** (BankStore › Requirements): "volume below 0 or NaN." with "volume below 0 or not
-  finite (NaN or infinite)."
-- **Add** (BankStore › Acceptance): "`load` with an entry whose volume is +infinity returns
-  `InvalidArgument` naming that entry's index, and creates no bank."
-
-**Read first:** `source/bank/bank_store.cpp` (`load`'s validation), `tests/bank/bank_store_tests.cpp`.
-
-**Touchpoints:**
-
-| Path / symbol | Create / modify | Kind |
-|---|---|---|
-| source/bank/bank_store.cpp (`load`) | modify | code |
-| tests/bank/bank_store_tests.cpp | modify | code |
-
-**Fixed:** the error code and the entry index in its message, as for the other volume errors.
-**Free:** the message's wording.
-**Guardrails:** every existing test keeps what it checks (`T-kept-tests`).
-
-**Done when:**
-- *Agent-checkable:* the acceptance criterion above is covered by a test, and the Windows checks pass.
-- *Human check:* none.
-
-**Delegation:** Sonnet implementer, light review. One validation branch, nothing relies on it.
-
-### Report a stream that ends early (in [Audio device](device.md))

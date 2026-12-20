@@ -28,6 +28,12 @@ to do, outside the run; E.F1), a fresh clone configures and builds with the plai
 `first_sounds` given an Ogg whose audio is corrupted partway through as its music prints one
 warning when the music stops.
 
+- Reword the read-error acceptance criteria of [Sound bank](bank.md) and [Audio device](device.md):
+  no real input makes miniaudio's read fail (its decoders report corrupt data as the end), so
+  state the read error at `SoundStream` level with a `PcmSource` that fails on demand, and the
+  BankStore and device criteria on the rewind failure; this milestone's Check (a corrupted Ogg
+  printing a warning) needs rewording to match. Decision 2.D1 (a), the answerer's, milestone run 1.
+
 ### Milestone: 3D sound
 
 Check: in `first_sounds`, a sound moving around the listener audibly pans and fades with distance.
