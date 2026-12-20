@@ -22,14 +22,11 @@ without audio hardware. It depends on ngen_core and nothing of the renderer's.
 
 ### Milestone: Sturdier first sounds
 
-Check: a fresh clone configures and builds with the plain `windows` and `macos` presets, and
+Check: once ngen_core is pushed to `github.com/nfactorial/ngen_core` with its `v0.1.0` tag (yours
+to do, outside the run; E.F1), a fresh clone configures and builds with the plain `windows` and
+`macos` presets, and
 `first_sounds` given an Ogg whose audio is corrupted partway through as its music prints one
 warning when the music stops.
-
-- Publish ngen_core: `cmake/dependencies.cmake` pins `https://github.com/nfactorial/ngen_core.git`
-  at `v0.1.0`, which doesn't exist, so a fresh checkout configures only with a local
-  `FETCHCONTENT_SOURCE_DIR_NGEN_CORE`. Push it and tag `v0.1.0`, or point the URL at where it
-  lives (concerns no spec; E.F1).
 
 ### Milestone: 3D sound
 
