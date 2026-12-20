@@ -4,9 +4,12 @@
 #include "common/test_sound_data.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <numbers>
+#include <vector>
 
 namespace ngen::audio::test
 {
@@ -341,6 +344,26 @@ const unsigned char kMp3[] = {
     0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55,
 };
 const size_t kMp3Size = sizeof(kMp3);
+
+        void putU16(std::vector<std::byte> &out, const uint16_t value)
+        {
+            out.push_back(static_cast<std::byte>(value & 0xFF));
+            out.push_back(static_cast<std::byte>(value >> 8));
+        }
+
+        void putU32(std::vector<std::byte> &out, const uint32_t value)
+        {
+            putU16(out, static_cast<uint16_t>(value & 0xFFFF));
+            putU16(out, static_cast<uint16_t>(value >> 16));
+        }
+
+        void putTag(std::vector<std::byte> &out, const char *const tag)
+        {
+            for (int i = 0; i < 4; ++i)
+            {
+                out.push_back(static_cast<std::byte>(tag[i]));
+            }
+        }
     } // namespace
 
     std::span<const std::byte> oggSine()
@@ -351,6 +374,73 @@ const size_t kMp3Size = sizeof(kMp3);
     std::span<const std::byte> mp3Sine()
     {
         return std::as_bytes(std::span(kMp3, kMp3Size));
+    }
+
+    // A 16-bit PCM WAV of a 440 Hz sine, the same on every channel.
+    std::vector<std::byte> makeWav(const uint32_t sampleRate, const uint16_t channels, const uint32_t frames)
+    {
+        const uint32_t dataBytes = frames * channels * 2;
+        std::vector<std::byte> wav;
+        putTag(wav, "RIFF");
+        putU32(wav, 36 + dataBytes);
+        putTag(wav, "WAVE");
+        putTag(wav, "fmt ");
+        putU32(wav, 16);
+        putU16(wav, 1); // PCM
+        putU16(wav, channels);
+        putU32(wav, sampleRate);
+        putU32(wav, sampleRate * channels * 2);
+        putU16(wav, static_cast<uint16_t>(channels * 2));
+        putU16(wav, 16);
+        putTag(wav, "data");
+        putU32(wav, dataBytes);
+        for (uint32_t frame = 0; frame < frames; ++frame)
+        {
+            const float phase = 2.0F * std::numbers::pi_v<float> * 440.0F * static_cast<float>(frame) /
+                                static_cast<float>(sampleRate);
+            const auto sample = static_cast<int16_t>(std::sin(phase) * 16000.0F);
+            for (uint16_t channel = 0; channel < channels; ++channel)
+            {
+                putU16(wav, static_cast<uint16_t>(sample));
+            }
+        }
+        return wav;
+    }
+
+    ReadCallback callbackMisbehavingAtEnd(const std::span<const std::byte> data, const EndMisbehaviour misbehaviour)
+    {
+        struct State
+        {
+            size_t position = 0;
+            bool servedAll = false; // every byte has been read at least once
+            bool rewound = false;   // seeked back after serving everything
+        };
+        const auto state = std::make_shared<State>();
+        return ReadCallback{
+            .read =
+                [data, state, misbehaviour](const std::span<std::byte> out)
+            {
+                if (misbehaviour == EndMisbehaviour::ReadNothingAfterRewind && state->rewound)
+                {
+                    return size_t{0};
+                }
+                const size_t count = std::min(out.size(), data.size() - state->position);
+                std::memcpy(out.data(), data.data() + state->position, count);
+                state->position += count;
+                state->servedAll = state->servedAll || state->position == data.size();
+                return count;
+            },
+            .seek =
+                [data, state, misbehaviour](const uint64_t offset)
+            {
+                if (offset > data.size() || (misbehaviour == EndMisbehaviour::FailSeekAfterEnd && state->servedAll))
+                {
+                    return false;
+                }
+                state->rewound = state->servedAll;
+                state->position = static_cast<size_t>(offset);
+                return true;
+            }};
     }
 
     ReadCallback callbackOver(const std::span<const std::byte> data)

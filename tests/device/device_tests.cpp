@@ -351,6 +351,88 @@ TEST_F(AudioDeviceTest, Play_AStreamedSoundTwiceCutsTheFirstAtOnceAndPlaysTheSec
     EXPECT_TRUE(messages_.empty());
 }
 
+namespace
+{
+    // A looping streamed WAV whose rewind at its end fails, so its stream ends early. `frames` above the
+    // stream's buffer keeps the end out of the first fill.
+    struct EarlyEndingStream
+    {
+        explicit EarlyEndingStream(const uint32_t frames) : wav(test::makeWav(48000, 1, frames))
+        {
+        }
+
+        [[nodiscard]] BankEntry entry(const BusId bus = kMusic) const
+        {
+            return BankEntry{.source = test::callbackMisbehavingAtEnd(wav, test::EndMisbehaviour::FailSeekAfterEnd),
+                             .format = SoundFormat::Wav, .streamed = true, .bus = bus, .looping = true};
+        }
+
+        std::vector<std::byte> wav; // the entry reads from it, so it outlives the entry
+    };
+} // namespace
+
+TEST_F(AudioDeviceTest, Update_ReportsAStreamThatEndedEarlyOnceNamingTheEntryAndTheCall)
+{
+    makeDevice(desc());
+    const EarlyEndingStream stream(1000);
+    // The stream is the bank's second entry, so the warning's index shows it names the entry.
+    const BankLoad loaded = loadAndWait({sineEntry(), stream.entry()});
+    ASSERT_EQ(device_->bankState(loaded.bank), BankState::Ready);
+
+    // The warning came with the update that finished the load; later updates add none.
+    for (int i = 0; i < 5; ++i)
+    {
+        device_->update();
+    }
+
+    ASSERT_EQ(messages_.size(), 1U);
+    EXPECT_EQ(messages_[0].severity, Severity::Warning);
+    EXPECT_EQ(messages_[0].text.rfind("update:", 0), 0U) << messages_[0].text;
+    EXPECT_NE(messages_[0].text.find("entry 1"), std::string::npos) << messages_[0].text;
+    EXPECT_NE(messages_[0].text.find("ma_decoder_seek_to_pcm_frame"), std::string::npos) << messages_[0].text;
+}
+
+TEST_F(AudioDeviceTest, Update_ASoundWhoseStreamEndedEarlyPlaysItsBufferedFramesThenEnds)
+{
+    makeDevice(desc());
+    const EarlyEndingStream stream(1000);
+    const BankLoad loaded = loadAndWait({stream.entry()});
+    ASSERT_EQ(device_->bankState(loaded.bank), BankState::Ready);
+    const Handle<Voice> voice = device_->play(loaded.sounds[0]);
+    ASSERT_FALSE(voice.isNull());
+
+    EXPECT_GT(peak(backend_->pull(kBlockFrames)), kAudible); // the 1000 buffered frames are there
+    device_->update();
+    EXPECT_TRUE(device_->isPlaying(voice));
+    (void)backend_->pull(2000);
+    device_->update();
+
+    EXPECT_FALSE(device_->isPlaying(voice));
+    EXPECT_EQ(messages_.size(), 1U); // the early end only; no underrun or other warning
+}
+
+TEST_F(AudioDeviceTest, Update_ReportsAStreamFailureOfABankReleasedInTheSameUpdate)
+{
+    makeDevice(desc());
+    // Longer than the stream's 24 000-frame buffer, so the end is only reached once it is drained.
+    const EarlyEndingStream stream(30000);
+    const BankLoad loaded = loadAndWait({stream.entry()});
+    ASSERT_EQ(device_->bankState(loaded.bank), BankState::Ready);
+    ASSERT_TRUE(messages_.empty());
+    ASSERT_FALSE(device_->play(loaded.sounds[0]).isNull());
+    (void)backend_->pull(20000);
+    // The worker refills what was read, reaches the end of the data and fails to rewind. No update runs
+    // meanwhile, so nothing has taken the failure.
+    std::this_thread::sleep_for(300ms);
+
+    device_->unloadBank(loaded.bank);
+    (void)backend_->pull(kBlockFrames); // the mixer takes the release
+    device_->update();
+
+    ASSERT_EQ(messages_.size(), 1U);
+    EXPECT_NE(messages_[0].text.find("ma_decoder_seek_to_pcm_frame"), std::string::npos) << messages_[0].text;
+}
+
 TEST_F(AudioDeviceTest, Update_ReportsGrownUnderrunsAsAWarning)
 {
     makeDevice(desc());
@@ -455,20 +537,6 @@ TEST_F(AudioDeviceTest, Play_WhoseVolumesMultiplyToInfinityReturnsNullAndWarns)
     EXPECT_NE(messages_[0].text.find("not finite"), std::string::npos) << messages_[0].text;
     // Nothing reached the mixer: the output stays silent rather than infinite.
     EXPECT_EQ(peak(backend_->pull(kBlockFrames)), 0.0F);
-}
-
-TEST_F(AudioDeviceTest, Play_OfAnEntryWithInfiniteVolumeReturnsNullAndWarns)
-{
-    makeDevice(desc());
-    BankEntry entry = sineEntry();
-    entry.volume = kInfinity; // the bank accepts it
-    const BankLoad loaded = loadAndWait({entry});
-    ASSERT_EQ(device_->bankState(loaded.bank), BankState::Ready);
-
-    EXPECT_TRUE(device_->play(loaded.sounds[0]).isNull());
-
-    ASSERT_EQ(messages_.size(), 1U);
-    EXPECT_EQ(messages_[0].severity, Severity::Warning);
 }
 
 TEST(AudioDeviceSink, WithNoSinkDiagnosticsAreDiscarded)

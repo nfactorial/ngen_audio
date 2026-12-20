@@ -92,8 +92,8 @@ namespace ngen::audio
         void setMasterVolume(float volume);
 
         // Once a frame: finishes loads, frees ended voices' handles and released banks, and reports
-        // stream underruns and output reroutes to the message sink, restarting an output the system
-        // stopped.
+        // stream underruns, streams that ended early and output reroutes to the message sink, restarting
+        // an output the system stopped.
         void update();
 
     private:

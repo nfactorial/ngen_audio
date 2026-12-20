@@ -228,6 +228,14 @@ namespace ngen::audio
         worker_->runCompleted();
         banks_.retryReleases();
 
+        // Before the events, so a stream whose bank is released below is still reported.
+        banks_.takeStreamFailures(
+            [this](const Handle<Sound>, const size_t entryIndex, const std::string &reason)
+            {
+                report(Severity::Warning,
+                       "update: the stream of bank entry " + std::to_string(entryIndex) + " ended early: " + reason);
+            });
+
         MixerEvent event;
         while (mixer_.receive(event))
         {

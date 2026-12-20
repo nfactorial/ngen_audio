@@ -3,6 +3,7 @@
 
 #include "bank/sound_stream.h"
 
+#include <cmath>
 #include <optional>
 #include <string>
 #include <utility>
@@ -53,9 +54,9 @@ namespace ngen::audio
                     return std::unexpected(inEntry(i, makeError(ErrorCode::InvalidArgument, "the ReadCallback needs read and seek")));
                 }
                 // Written so NaN fails too.
-                if (!(entry.volume >= 0.0F))
+                if (!(std::isfinite(entry.volume) && entry.volume >= 0.0F))
                 {
-                    return std::unexpected(inEntry(i, makeError(ErrorCode::InvalidArgument, "the volume must be 0 or more")));
+                    return std::unexpected(inEntry(i, makeError(ErrorCode::InvalidArgument, "the volume must be finite and 0 or more")));
                 }
             }
             return {};
@@ -231,6 +232,43 @@ namespace ngen::audio
     {
         std::erase_if(pendingReleases_,
                       [this](const uint64_t bankId) { return mixer_.send(ReleaseBank{.bankId = bankId}); });
+    }
+
+    void BankStore::takeStreamFailures(const StreamFailureCallback &callback)
+    {
+        // The callback may reach the game's sink, which may load a bank and rehash `records_`, so it runs
+        // only after the scan.
+        struct Failure
+        {
+            Handle<Sound> sound;
+            size_t entryIndex;
+            std::string reason;
+        };
+        std::vector<Failure> failures;
+        for (auto &[id, record] : records_)
+        {
+            // A bank still loading belongs to its job; a failed one holds nothing.
+            if (record->phase != BankRecord::Phase::Ready)
+            {
+                continue;
+            }
+            for (size_t i = 0; i < record->loaded.size(); ++i)
+            {
+                SoundStream *const stream = record->loaded[i].stream.get();
+                if (stream == nullptr)
+                {
+                    continue;
+                }
+                if (const auto reason = stream->takeFailure())
+                {
+                    failures.push_back({record->sounds[i], i, *reason});
+                }
+            }
+        }
+        for (const Failure &failure : failures)
+        {
+            callback(failure.sound, failure.entryIndex, failure.reason);
+        }
     }
 
     void BankStore::sendRelease(BankRecord &record)

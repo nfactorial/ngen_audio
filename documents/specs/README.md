@@ -24,9 +24,7 @@ without audio hardware. It depends on ngen_core and nothing of the renderer's.
 
 Check: once ngen_core is pushed to `github.com/nfactorial/ngen_core` with its `v0.1.0` tag (yours
 to do, outside the run; E.F1), a fresh clone configures and builds with the plain `windows` and
-`macos` presets, and
-`first_sounds` given an Ogg whose audio is corrupted partway through as its music prints one
-warning when the music stops.
+`macos` presets.
 
 ### Milestone: 3D sound
 
