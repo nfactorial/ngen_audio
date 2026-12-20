@@ -100,7 +100,7 @@ namespace ngen::audio
         // Moves a spatial voice; passed on to a voice that isn't spatial, which ignores it.
         void setPosition(Handle<Voice> voice, Vec3 position);
         // Where spatial voices are heard from. Ignored, with a warning, when a value isn't finite,
-        // `forward` or `up` has zero length, or the two are parallel.
+        // `forward` or `up` has zero length or is too small or large to use, or the two are parallel.
         void setListener(const Listener &listener);
         // Whether the handle is live: true from play until the update() that takes the voice's end.
         [[nodiscard]] bool isPlaying(Handle<Voice> voice) const;
