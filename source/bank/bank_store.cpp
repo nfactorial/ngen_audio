@@ -234,6 +234,30 @@ namespace ngen::audio
                       [this](const uint64_t bankId) { return mixer_.send(ReleaseBank{.bankId = bankId}); });
     }
 
+    void BankStore::takeStreamFailures(const StreamFailureCallback &callback)
+    {
+        for (auto &[id, record] : records_)
+        {
+            // A bank still loading belongs to its job; a failed one holds nothing.
+            if (record->phase != BankRecord::Phase::Ready)
+            {
+                continue;
+            }
+            for (size_t i = 0; i < record->loaded.size(); ++i)
+            {
+                SoundStream *const stream = record->loaded[i].stream.get();
+                if (stream == nullptr)
+                {
+                    continue;
+                }
+                if (const auto reason = stream->takeFailure())
+                {
+                    callback(record->sounds[i], i, *reason);
+                }
+            }
+        }
+    }
+
     void BankStore::sendRelease(BankRecord &record)
     {
         if (!mixer_.send(ReleaseBank{.bankId = record.id}))

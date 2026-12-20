@@ -1,6 +1,8 @@
 // Spec: sound-bank. Behaviour changes go through it.
 #pragma once
 
+#include "bank/pcm_source.h"
+
 #include <ngen/audio/bank.h>
 #include <ngen/error.h>
 
@@ -13,7 +15,7 @@ namespace ngen::audio
 {
     // Decodes one encoded sound to interleaved 48 kHz float with 1 or 2 channels: a source with more
     // channels is downmixed to stereo. Wraps miniaudio's ma_decoder, which stays out of this header.
-    class SoundDecoder
+    class SoundDecoder final : public PcmSource
     {
     public:
         // Fails when the data isn't the given format or the decoder can't be set up; the error names
@@ -21,18 +23,14 @@ namespace ngen::audio
         [[nodiscard]] static std::expected<std::unique_ptr<SoundDecoder>, Error> create(const SoundData &source,
                                                                                         SoundFormat format);
 
-        ~SoundDecoder();
-        SoundDecoder(const SoundDecoder &) = delete;
-        SoundDecoder &operator=(const SoundDecoder &) = delete;
+        ~SoundDecoder() override;
 
-        [[nodiscard]] uint32_t channels() const;
+        [[nodiscard]] uint32_t channels() const override;
         // The sound's length in frames, or 0 when the format can't tell without decoding it (Ogg Vorbis).
         [[nodiscard]] uint64_t lengthFrames() const;
 
-        // Reads up to samples.size() / channels() whole frames and returns how many; 0 at the end.
-        [[nodiscard]] std::expected<uint32_t, Error> read(std::span<float> samples);
-        // Back to frame 0.
-        [[nodiscard]] std::expected<void, Error> seekToStart();
+        [[nodiscard]] std::expected<uint32_t, Error> read(std::span<float> samples) override;
+        [[nodiscard]] std::expected<void, Error> seekToStart() override;
 
     private:
         struct Impl;

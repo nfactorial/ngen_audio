@@ -13,8 +13,10 @@
 
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <memory>
 #include <span>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -67,6 +69,12 @@ namespace ngen::audio
 
         // Sends ReleaseBank again for each unloaded bank whose send the mixer rejected; once a frame.
         void retryReleases();
+
+        // Calls `callback` once for each stream of a Ready bank that ended early since the last call, with
+        // the sound's handle (stale once its bank is unloaded), its entry index and the reason. A stream
+        // is reported once, however often this is called.
+        using StreamFailureCallback = std::function<void(Handle<Sound>, size_t entryIndex, const std::string &reason)>;
+        void takeStreamFailures(const StreamFailureCallback &callback);
 
     private:
         struct BankRecord;

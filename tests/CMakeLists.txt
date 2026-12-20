@@ -1,5 +1,6 @@
 add_executable(ngen_audio_tests
     bank/bank_store_tests.cpp
+    bank/sound_stream_tests.cpp
     common/test_sound_data.cpp
     device/device_tests.cpp
     device/fake_backend.cpp

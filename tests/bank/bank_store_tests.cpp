@@ -13,7 +13,6 @@
 #include <functional>
 #include <limits>
 #include <memory>
-#include <numbers>
 #include <string>
 #include <thread>
 #include <variant>
@@ -23,62 +22,12 @@ using namespace ngen::audio;
 using namespace std::chrono_literals;
 using ngen::ErrorCode;
 using ngen::Handle;
+using ngen::audio::test::makeWav;
 using ngen::audio::test::waitUntil;
 
 namespace
 {
     constexpr size_t kBytesPerFrame = sizeof(float);
-
-    void putU16(std::vector<std::byte> &out, const uint16_t value)
-    {
-        out.push_back(static_cast<std::byte>(value & 0xFF));
-        out.push_back(static_cast<std::byte>(value >> 8));
-    }
-
-    void putU32(std::vector<std::byte> &out, const uint32_t value)
-    {
-        putU16(out, static_cast<uint16_t>(value & 0xFFFF));
-        putU16(out, static_cast<uint16_t>(value >> 16));
-    }
-
-    void putTag(std::vector<std::byte> &out, const char *const tag)
-    {
-        for (int i = 0; i < 4; ++i)
-        {
-            out.push_back(static_cast<std::byte>(tag[i]));
-        }
-    }
-
-    // A 16-bit PCM WAV of a 440 Hz sine, the same on every channel.
-    std::vector<std::byte> makeWav(const uint32_t sampleRate, const uint16_t channels, const uint32_t frames)
-    {
-        const uint32_t dataBytes = frames * channels * 2;
-        std::vector<std::byte> wav;
-        putTag(wav, "RIFF");
-        putU32(wav, 36 + dataBytes);
-        putTag(wav, "WAVE");
-        putTag(wav, "fmt ");
-        putU32(wav, 16);
-        putU16(wav, 1); // PCM
-        putU16(wav, channels);
-        putU32(wav, sampleRate);
-        putU32(wav, sampleRate * channels * 2);
-        putU16(wav, static_cast<uint16_t>(channels * 2));
-        putU16(wav, 16);
-        putTag(wav, "data");
-        putU32(wav, dataBytes);
-        for (uint32_t frame = 0; frame < frames; ++frame)
-        {
-            const float phase = 2.0F * std::numbers::pi_v<float> * 440.0F * static_cast<float>(frame) /
-                                static_cast<float>(sampleRate);
-            const auto sample = static_cast<int16_t>(std::sin(phase) * 16000.0F);
-            for (uint16_t channel = 0; channel < channels; ++channel)
-            {
-                putU16(wav, static_cast<uint16_t>(sample));
-            }
-        }
-        return wav;
-    }
 
     BankEntry wavEntry(const std::vector<std::byte> &wav)
     {
@@ -637,4 +586,103 @@ TEST_F(BankStoreTest, Destroy_WhileALoadIsOnTheWorkerReturnsOnceItsWorkEndsAndRu
     EXPECT_TRUE(otherDone);
 
     releaser.join();
+}
+
+namespace
+{
+    struct StreamFailureReport
+    {
+        size_t entryIndex = 0;
+        std::string reason;
+    };
+
+    std::vector<StreamFailureReport> takeFailures(BankStore &store)
+    {
+        std::vector<StreamFailureReport> reports;
+        store.takeStreamFailures([&reports](Handle<Sound>, const size_t entryIndex, const std::string &reason)
+                                 { reports.push_back({entryIndex, reason}); });
+        return reports;
+    }
+} // namespace
+
+TEST_F(BankStoreTest, TakeStreamFailures_ALoopingStreamWhoseSeekToStartFailsIsReportedOnceAsFailedToRewind)
+{
+    makeStore(kBigBudget);
+    const auto wav = makeWav(48000, 1, 1000);
+    // The second entry is the streamed one, so the report's index shows it names the entry.
+    const BankEntry looping{.source = test::callbackMisbehavingAtEnd(wav, test::EndMisbehaviour::FailSeekAfterEnd),
+                            .format = SoundFormat::Wav, .streamed = true, .looping = true};
+    const BankLoad loaded = loadAndWait({wavEntry(wav), looping});
+    ASSERT_EQ(*store_->state(loaded.bank), BankState::Ready);
+
+    const std::vector<StreamFailureReport> first = takeFailures(*store_);
+
+    ASSERT_EQ(first.size(), 1U);
+    EXPECT_EQ(first[0].entryIndex, 1U);
+    EXPECT_NE(first[0].reason.find("rewinding to the start failed"), std::string::npos) << first[0].reason;
+    EXPECT_NE(first[0].reason.find("ma_decoder_seek_to_pcm_frame"), std::string::npos) << first[0].reason;
+    EXPECT_TRUE(takeFailures(*store_).empty());
+    // Whatever the worker does afterwards, it is not reported again.
+    std::this_thread::sleep_for(30ms);
+    EXPECT_TRUE(takeFailures(*store_).empty());
+}
+
+TEST_F(BankStoreTest, TakeStreamFailures_ALoopingStreamThatReadsNothingAfterRewindingIsReportedOnce)
+{
+    makeStore(kBigBudget);
+    const auto wav = makeWav(48000, 1, 1000);
+    const BankEntry looping{.source = test::callbackMisbehavingAtEnd(wav, test::EndMisbehaviour::ReadNothingAfterRewind),
+                            .format = SoundFormat::Wav, .streamed = true, .looping = true};
+    const BankLoad loaded = loadAndWait({looping});
+    ASSERT_EQ(*store_->state(loaded.bank), BankState::Ready);
+
+    const std::vector<StreamFailureReport> first = takeFailures(*store_);
+
+    ASSERT_EQ(first.size(), 1U);
+    EXPECT_EQ(first[0].entryIndex, 0U);
+    EXPECT_NE(first[0].reason.find("read nothing after rewinding"), std::string::npos) << first[0].reason;
+    EXPECT_TRUE(takeFailures(*store_).empty());
+}
+
+TEST_F(BankStoreTest, TakeStreamFailures_ANonLoopingStreamThatReachesItsEndIsNeverReported)
+{
+    makeStore(kBigBudget);
+    const BankLoad loaded =
+        loadAndWait({BankEntry{.source = test::oggSine(), .format = SoundFormat::OggVorbis, .streamed = true}});
+    ASSERT_EQ(*store_->state(loaded.bank), BankState::Ready);
+    StreamBuffer *buffer = std::get<StreamBuffer *>(store_->sound(loaded.sounds[0])->source);
+    std::vector<float> frames(512);
+    ASSERT_TRUE(waitUntil(
+        [&]
+        {
+            (void)buffer->read(frames);
+            return buffer->ended();
+        }));
+
+    EXPECT_TRUE(takeFailures(*store_).empty());
+}
+
+TEST_F(BankStoreTest, TakeStreamFailures_AFailureStillCountsOnceItsBankIsUnloadedButNotYetReleased)
+{
+    makeStore(kBigBudget);
+    const auto wav = makeWav(48000, 1, 1000);
+    const BankEntry looping{.source = test::callbackMisbehavingAtEnd(wav, test::EndMisbehaviour::FailSeekAfterEnd),
+                            .format = SoundFormat::Wav, .streamed = true, .looping = true};
+    const BankLoad loaded = loadAndWait({looping});
+    ASSERT_EQ(*store_->state(loaded.bank), BankState::Ready);
+    const uint64_t bankId = store_->sound(loaded.sounds[0])->bankId;
+
+    store_->unload(loaded.bank);
+
+    EXPECT_EQ(takeFailures(*store_).size(), 1U);
+    // Released afterwards, as the device does after it has collected the failures.
+    for (const MixerEvent &event : renderAndReceive())
+    {
+        if (const auto *released = std::get_if<BankReleased>(&event); released != nullptr)
+        {
+            EXPECT_EQ(released->bankId, bankId);
+            store_->onBankReleased(released->bankId);
+        }
+    }
+    EXPECT_TRUE(takeFailures(*store_).empty());
 }
