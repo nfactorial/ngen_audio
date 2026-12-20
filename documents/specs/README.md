@@ -20,12 +20,6 @@ without audio hardware. It depends on ngen_core and nothing of the renderer's.
 
 ## Not yet planned
 
-### Milestone: Sturdier first sounds
-
-Check: once ngen_core is pushed to `github.com/nfactorial/ngen_core` with its `v0.1.0` tag (yours
-to do, outside the run; E.F1), a fresh clone configures and builds with the plain `windows` and
-`macos` presets.
-
 ### Milestone: 3D sound
 
 Check: in `first_sounds`, a sound moving around the listener audibly pans and fades with distance.
