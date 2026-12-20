@@ -39,3 +39,41 @@ The example program; it owns its file bytes for the device's lifetime.
 **Acceptance:**
 - Run with no arguments, it prints its usage and exits non-zero.
 - Run with a missing file, it names the file and exits non-zero.
+
+## Pending changes
+
+### Orbiting music  [ready]
+
+**Blocked by:** [Audio device](device.md) › `3D sound API`
+**Milestone:** [3D sound](README.md)
+
+**Brief:** The music plays as a spatial sound, and a key sets it circling the listener so movement,
+panning and distance fading can be heard.
+
+**Changes:**
+- **Replace** (Goal): "looping streamed music, with a sound effect played on each key press." →
+  "looping streamed music that can circle the listener, with a sound effect played on each key
+  press."
+- **Add** (Constraints and key decisions):
+  - The music plays spatial with the default distances (`minDistance` 1, `maxDistance` 50) at
+    (0, 0, −r), the default listener at the origin; r starts at 1, so it sounds as a centred,
+    unattenuated sound.
+  - `o` starts and stops the orbit. While orbiting, each `update()` loop sets its position to
+    (r · sin θ, 0, −r · cos θ), θ = 2π · t / 8 s with t the orbiting time; stopped, it stays where it
+    is. `+` (or `=`) and `-` multiply r by 1.25 and 0.8, clamped to [1, 40], and apply at once.
+  - At start it prints a line naming the keys.
+- **Add** (Tunables): orbit period 2–20 s, default 8; radius step factor 1.1–2, default 1.25.
+
+**Touchpoints:**
+
+| Path / symbol | Create / modify | Kind |
+|---|---|---|
+| examples/first_sounds/main.cpp | modify | code |
+
+**Done when:**
+- *Agent-checkable:* it builds; its existing command-line tests still pass, each checking what it
+  checked.
+- *Human check:* the milestone check: `first_sounds <music.ogg> <effect.wav>`, press `o`: the music
+  circles from front to right to behind to left; `+` several times makes it fainter, `-` louder.
+
+**Delegation:** Sonnet implementer, light review. A small example change no other code uses.

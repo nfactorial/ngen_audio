@@ -137,3 +137,67 @@ failed miniaudio call.
   every other file includes their headers only.
 - `maError(call, result)` (`source/miniaudio_error.h`): an `Error` naming the miniaudio call and its
   result.
+
+## Pending changes
+
+### 3D sound API  [ready]
+
+**Blocked by:** [Mixer](mixer.md) › `3D voices`
+**Milestone:** [3D sound](README.md)
+
+**Brief:** The device exposes spatial voices: a play can carry a position and distances, a voice's
+position can be moved, and the listener can be set. Values are checked on the game thread as the
+other controls' are, so the mixer only ever sees valid ones.
+
+**Changes:**
+- **Replace** (Scope › Out): "file I/O; choosing a non-default device; recording; 3D audio." →
+  "file I/O; choosing a non-default device; recording."
+- **Replace** (AudioDevice › Interface): "`PlayParams { float volume = 1; float pitch = 1; float pan = 0; }`,
+  volume multiplied with the entry's." → "`PlayParams { float volume = 1; float pitch = 1; float pan = 0; std::optional<SpatialParams> spatial; }`,
+  volume multiplied with the entry's; `SpatialParams { Vec3 position; float minDistance = 1; float maxDistance = 50; }`.
+  A play with `spatial` set makes a spatial voice (see [Mixer](mixer.md)), whose `pan` is unused."
+- **Add** (AudioDevice › Interface): `void setPosition(Handle<Voice>, Vec3)` and
+  `void setListener(const Listener&)`.
+- **Replace** (Constraints › `play`'s list): "a volume, pitch or pan that is not finite;" → "a
+  volume, pitch or pan that is not finite, or, for a spatial play, a position or distance that is
+  not finite, a `minDistance` ≤ 0, or a `maxDistance` ≤ `minDistance`;" (each reported as a warning
+  naming `play` and the value's name).
+- **Add** (Constraints and key decisions):
+  - `setPosition` follows the controls' rules: a null or stale handle is ignored; a position that
+    isn't finite is ignored and reported as a warning, checked before the handle; on a voice that
+    isn't spatial it is passed on, and the mixer ignores it.
+  - `setListener` with a value that isn't finite, a zero-length `forward` or `up`, or `forward` and
+    `up` parallel (|forward × up| below 1e-6 · |forward| · |up|) is ignored and reported as a
+    warning naming `setListener`. A dropped `setPosition` or `setListener` for a full command queue
+    is reported as the other controls' are.
+- **Add** (AudioDevice › Acceptance, through `FakeBackend`):
+  - A spatial play of a constant mono sound at (0, 0, −4), `minDistance` 1: after the ramp, both
+    channels are 0.25 · cos(π/4) ≈ 0.17678.
+  - A spatial play with `maxDistance` equal to `minDistance` returns a null handle and reports one
+    warning.
+  - `setListener` with `forward` (0, 1, 0) and `up` (0, 2, 0) reports one warning and changes no
+    output.
+  - `setPosition` with a NaN coordinate reports one warning, even on a null handle.
+  - existing tests still pass, each checking what it checked.
+
+**Read first:** source/device/device_impl.cpp, include/ngen/audio/audio_device.h.
+
+**Touchpoints:**
+
+| Path / symbol | Create / modify | Kind |
+|---|---|---|
+| include/ngen/audio/audio_device.h `PlayParams`, `SpatialParams`, `setPosition`, `setListener` | modify | code |
+| source/device/audio_device.cpp, device_impl.h, device_impl.cpp | modify | code |
+| tests/ device tests | modify | code |
+
+**Fixed:** the names and defaults above; `SpatialParams` and `Vec3` stay plain aggregates.
+**Free:** how messages are worded beyond naming the call and the value.
+**Guardrails:** `play`'s spatial checks come with its other value checks, before the sound-handle
+check, as the existing order is.
+
+**Done when:**
+- *Agent-checkable:* every requirement and acceptance criterion above is covered by a test; the
+  Windows checks in CLAUDE.md pass.
+- *Human check:* none of its own; the milestone check proves it by ear.
+
+**Delegation:** Sonnet implementer, full review. It changes the public API.

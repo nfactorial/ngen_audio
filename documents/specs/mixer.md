@@ -183,3 +183,96 @@ Compile-time constants, `kRampFrames` in `gain_ramp.h` and `kPitchMin`, `kPitchM
 | `kRampFrames` (gain ramp length) | 32–2048 frames | 256 (≈5 ms) | 256 |
 | `kPitchMin` | 0.1–1 | 0.25 | 0.25 |
 | `kPitchMax` | 1–8 | 4 | 4 |
+
+## Pending changes
+
+### 3D voices  [ready]
+
+**Blocked by:** none
+**Milestone:** [3D sound](README.md)
+
+**Brief:** A voice can be spatial: it has a position, and the mixer derives its gain from its
+distance to a listener and its pan from the listener's right axis, every block, smoothed across
+the block. The listener is set by command. `Vec3` and `Listener` are public plain types, held in
+ngen_audio until a shared maths library exists.
+
+**Changes:**
+- **Replace** (Scope › Out): "Effects (filters, reverb), nested buses, 3D attenuation and
+  panning." → "Effects (filters, reverb), nested buses; Doppler, occlusion and HRTF."
+- **Add** (Scope › In): "Spatial voices: distance attenuation and panning against one listener."
+- **Add** (Constraints and key decisions):
+  - Space is right-handed: a listener's right axis is `forward × up`. The listener starts at the
+    origin, `forward` (0, 0, −1), `up` (0, 1, 0), so right is +X. The mixer normalises `forward`
+    and the right axis it derives; the caller guarantees `forward` and `up` are finite, non-zero and
+    not parallel.
+  - A spatial voice's distance gain, with d the distance from the listener to the voice: 1 when
+    d ≤ `minDistance`, `minDistance` / d when `minDistance` < d < `maxDistance`, 0 when
+    d ≥ `maxDistance`. The caller guarantees 0 < `minDistance` < `maxDistance`, all finite.
+  - A spatial voice's pan is the dot product of the unit direction from the listener to the voice
+    with the listener's unit right axis; at d = 0 it is 0. It replaces the voice's own pan:
+    `SetPan` on a spatial voice is ignored. It is applied as any pan is (constant power for mono,
+    balance for stereo).
+  - A spatial voice's effective gain is its volume × its distance gain × its bus's volume × the
+    master volume. Distance gain and spatial pan are computed once per block, after the block's
+    commands, and each moves linearly across the block from the previous block's value to the new
+    one; a voice's first block starts at its computed values. Volume ramps (`kRampFrames`) apply
+    on top, unchanged.
+  - "Quietest" compares voice volume × bus volume × distance gain, the distance gain being the
+    voice's last computed value (its computed value at start for a voice starting this block).
+  - A non-spatial voice ignores the listener and `SetPosition`.
+- **Replace** (Modules and interfaces › Mixer › responsibility): "Mixes voices into buses and the
+  master," → "Mixes voices into buses and the master, spatialising those that have a position
+  against the listener it holds,"; and "`Voice`, the handle tag, and `LimitPolicy` are in
+  `include/ngen/audio/types.h`" → "`Voice`, the handle tag, `LimitPolicy`, `Vec3` and `Listener`
+  are in `include/ngen/audio/types.h`".
+- **Add** (Mixer › Interface): `Vec3 { float x = 0; float y = 0; float z = 0; }` and
+  `Listener { Vec3 position; Vec3 forward{0, 0, -1}; Vec3 up{0, 1, 0}; }`, plain aggregates with a
+  defaulted `operator==`.
+- **Add** (Mixer › Commands): `Play` also has `bool spatial; Vec3 position; float minDistance; float maxDistance;`
+  with defaults not spatial, position (0, 0, 0), `minDistance` 1, `maxDistance` 50; position and
+  distances are ignored when not spatial.
+- **Add** (Mixer › Commands): `SetPosition { Handle<Voice> voice; Vec3 position; }` (applies to a
+  stopping voice too, as `SetPan` does) and `SetListener { Listener listener; }`.
+- **Replace** (Mixer › Requirements): "A `Stop`, `SetVolume`, `SetPitch` or `SetPan` naming a voice"
+  → "A `Stop`, `SetVolume`, `SetPitch`, `SetPan` or `SetPosition` naming a voice".
+- **Add** (Mixer › Acceptance), each with a constant 1.0 mono source, volume, bus and master 1,
+  measured after the volume ramp and once a block has passed with the position unchanged:
+  - Spatial at (0, 0, −0.5), `minDistance` 1: each sample is cos(π/4) ≈ 0.70711 on both channels.
+  - Spatial at (0, 0, −4), `minDistance` 1, `maxDistance` 50: each sample is 0.25 · cos(π/4) ≈ 0.17678.
+  - Spatial at (0, 0, −50), `maxDistance` 50: output is silent.
+  - Spatial at (3, 0, 0), `minDistance` 1, default listener: pan is 1, so L is 0 and R is 1/3 ≈ 0.33333.
+  - The same voice with the listener's forward set to (1, 0, 0), up (0, 1, 0): right is (0, 0, 1),
+    pan is 0, and L = R = (1/3) · cos(π/4) ≈ 0.23570.
+  - A spatial voice at (0, 0, −1) moved by `SetPosition` to (0, 0, −2): over the next block of N
+    frames each channel's sample falls linearly from cos(π/4) toward 0.5 · cos(π/4) (frame i at
+    cos(π/4) · (1 − 0.5 · (i + 1) / N)), then stays at 0.5 · cos(π/4).
+  - `SetPan` on a spatial voice changes nothing; `SetPosition` on a non-spatial voice changes nothing.
+  - `maxVoices` 2, two spatial voices of volume 1 at distances 2 and 8 (`minDistance` 1): a third
+    play at the same priority steals the one at distance 8.
+  - existing tests still pass, each checking what it checked.
+
+**Read first:** source/mixer/mixer.cpp, source/mixer/voice.h, source/mixer/gain_ramp.h.
+
+**Touchpoints:**
+
+| Path / symbol | Create / modify | Kind |
+|---|---|---|
+| include/ngen/audio/types.h `Vec3`, `Listener` | modify | code |
+| source/mixer/mixer.h, mixer.cpp (commands, `render`) | modify | code |
+| source/mixer/voice.h (voice slot's spatial state) | modify | code |
+| tests/ mixer tests | modify | code |
+
+**Fixed:** the names `Vec3`, `Listener`, `SetPosition`, `SetListener`, and `Play`'s new field names
+and defaults; `render` stays real-time (no allocation, locks or waits).
+**Free:** the vector helpers (dot, cross, length) and where they live in `source/mixer/`, as long as
+they are not public; how the per-block interpolation is held in the voice slot.
+**Guardrails:** the distance gain and pan are recomputed every block for every spatial voice,
+including when neither the voice nor the listener moved, so a listener change reaches every voice.
+Interpolate pan and the mono constant-power gains from the pan value, not the left/right gains.
+
+**Done when:**
+- *Agent-checkable:* every requirement and acceptance criterion above is covered by a test; the
+  Windows checks in CLAUDE.md pass.
+- *Human check:* none of its own; the milestone check proves it by ear.
+
+**Delegation:** Sonnet implementer, full review. Audio-thread code with stated formulas.

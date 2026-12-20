@@ -24,9 +24,8 @@ without audio hardware. It depends on ngen_core and nothing of the renderer's.
 
 Check: in `first_sounds`, a sound moving around the listener audibly pans and fades with distance.
 
-- 3D attenuation and panning against a listener (Mixer).
-- Move a sound around the listener in the first sounds example (First sounds example).
 
 ### Later
 
+- Move `Vec3` and `Listener` to a shared ngen maths library once one exists (Mixer).
 - Android and iOS: AAudio latency, the iOS audio session and its interruptions (Audio device).
