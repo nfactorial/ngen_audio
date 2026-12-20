@@ -20,11 +20,6 @@ without audio hardware. It depends on ngen_core and nothing of the renderer's.
 
 ## Not yet planned
 
-### Milestone: First sounds
-
-Check: on Windows and on macOS, `first_sounds <music.ogg> <effect.wav>` loops the music, plays the
-effect on each space press (rapid presses overlap), and `m` mutes and unmutes the music.
-
 ### Later
 
 - 3D attenuation and panning against a listener (Mixer).
