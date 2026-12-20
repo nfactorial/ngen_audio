@@ -507,6 +507,12 @@ TEST_F(AudioDeviceTest, Play_AndControlsReportAFullCommandQueue)
     device_->setMasterVolume(0.5F);
     ASSERT_EQ(messages_.size(), 2U);
     EXPECT_NE(messages_[1].text.find("setMasterVolume"), std::string::npos) << messages_[1].text;
+
+    device_->setPosition(voices[0], Vec3{1.0F, 0.0F, 0.0F});
+    device_->setListener(Listener{});
+    ASSERT_EQ(messages_.size(), 4U);
+    EXPECT_NE(messages_[2].text.find("setPosition"), std::string::npos) << messages_[2].text;
+    EXPECT_NE(messages_[3].text.find("setListener"), std::string::npos) << messages_[3].text;
 }
 
 TEST_F(AudioDeviceTest, Play_WithANonFiniteParameterReturnsNullAndWarns)
@@ -725,4 +731,253 @@ TEST_F(AudioDeviceTest, Destroy_WhileABankLoadsReturnsOnceTheLoadsWorkEnds)
     releaser.join();
 
     EXPECT_TRUE(readReturned);
+}
+
+namespace
+{
+    // The full-scale 16-bit sample decodes to just under 1.
+    constexpr float kTolerance = 1e-3F;
+    // Gain 1/4 at distance 4 (minDistance 1), centred: 0.25 * cos(pi/4).
+    constexpr float kQuarterCentred = 0.17678F;
+
+    // A mono WAV of full-scale constant, 2 s long, so it outlasts a test's pulls.
+    struct ConstantSound
+    {
+        ConstantSound() : wav(test::makeConstantWav(48000, 1, 96000, 32767))
+        {
+        }
+
+        [[nodiscard]] BankEntry entry() const
+        {
+            return BankEntry{.source = std::span<const std::byte>(wav), .format = SoundFormat::Wav, .bus = kMusic};
+        }
+
+        std::vector<std::byte> wav; // the entry reads from it, so it outlives the entry
+    };
+
+    // A spatial play at `position`; the default listener is at the origin looking down -z.
+    PlayParams spatialAt(const Vec3 position, const float minDistance = 1.0F, const float maxDistance = 50.0F)
+    {
+        return PlayParams{.spatial = SpatialParams{.position = position, .minDistance = minDistance,
+                                                   .maxDistance = maxDistance}};
+    }
+} // namespace
+
+TEST_F(AudioDeviceTest, Play_SpatialConstantMonoInFrontAtDistance4IsAQuarterCentredAfterTheRamp)
+{
+    makeDevice(desc());
+    const ConstantSound constant;
+    const BankLoad loaded = loadAndWait({constant.entry()});
+    ASSERT_EQ(device_->bankState(loaded.bank), BankState::Ready);
+
+    ASSERT_FALSE(device_->play(loaded.sounds[0], spatialAt(Vec3{0.0F, 0.0F, -4.0F})).isNull());
+    (void)backend_->pull(kRampFrames);
+    const std::vector<float> block = backend_->pull(kBlockFrames);
+
+    EXPECT_NEAR(block[0], kQuarterCentred, kTolerance);
+    EXPECT_NEAR(block[1], kQuarterCentred, kTolerance);
+    EXPECT_NEAR(block[block.size() - 2], kQuarterCentred, kTolerance);
+    EXPECT_NEAR(block[block.size() - 1], kQuarterCentred, kTolerance);
+    EXPECT_TRUE(messages_.empty());
+}
+
+TEST_F(AudioDeviceTest, Play_SpatialMaxDistanceEqualToMinDistanceReturnsNullAndReportsOneWarning)
+{
+    makeDevice(desc());
+    const Handle<Sound> sound = readySine();
+
+    const Handle<Voice> voice = device_->play(sound, spatialAt(Vec3{0.0F, 0.0F, -4.0F}, 2.0F, 2.0F));
+
+    EXPECT_TRUE(voice.isNull());
+    ASSERT_EQ(messages_.size(), 1U);
+    EXPECT_EQ(messages_[0].severity, Severity::Warning);
+    EXPECT_NE(messages_[0].text.find("play"), std::string::npos) << messages_[0].text;
+    EXPECT_NE(messages_[0].text.find("maxDistance"), std::string::npos) << messages_[0].text;
+}
+
+TEST_F(AudioDeviceTest, Play_SpatialValuesThatAreInvalidReturnNullAndReportOneWarningEach)
+{
+    makeDevice(desc());
+    const Handle<Sound> sound = readySine();
+    struct Case
+    {
+        PlayParams params;
+        std::string valueName; // what the warning names
+    };
+    const std::vector<Case> invalid = {
+        {spatialAt(Vec3{kNaN, 0.0F, 0.0F}), "position"},
+        {spatialAt(Vec3{0.0F, kInfinity, 0.0F}), "position"},
+        {spatialAt(Vec3{}, kNaN, 10.0F), "minDistance"},
+        {spatialAt(Vec3{}, 1.0F, kInfinity), "maxDistance"},
+        {spatialAt(Vec3{}, 0.0F, 10.0F), "minDistance"},
+        {spatialAt(Vec3{}, -1.0F, 10.0F), "minDistance"},
+        {spatialAt(Vec3{}, 5.0F, 4.0F), "maxDistance"},
+    };
+
+    for (const Case &c : invalid)
+    {
+        const size_t before = messages_.size();
+        EXPECT_TRUE(device_->play(sound, c.params).isNull());
+        ASSERT_EQ(messages_.size(), before + 1);
+        EXPECT_EQ(messages_.back().severity, Severity::Warning);
+        EXPECT_NE(messages_.back().text.find("play"), std::string::npos) << messages_.back().text;
+        EXPECT_NE(messages_.back().text.find(c.valueName), std::string::npos) << messages_.back().text;
+    }
+}
+
+TEST_F(AudioDeviceTest, Play_SpatialValuesAreCheckedBeforeTheSoundHandle)
+{
+    makeDevice(desc());
+
+    EXPECT_TRUE(device_->play(Handle<Sound>{}, spatialAt(Vec3{kNaN, 0.0F, 0.0F})).isNull());
+
+    ASSERT_EQ(messages_.size(), 1U);
+    EXPECT_NE(messages_[0].text.find("spatial"), std::string::npos) << messages_[0].text;
+}
+
+TEST_F(AudioDeviceTest, Play_SpatialWithValidValuesPlaysWithoutAWarning)
+{
+    makeDevice(desc());
+    const Handle<Sound> sound = readySine();
+
+    EXPECT_FALSE(device_->play(sound, spatialAt(Vec3{1.0F, 2.0F, 3.0F}, 0.5F, 0.75F)).isNull());
+    EXPECT_TRUE(messages_.empty());
+}
+
+TEST_F(AudioDeviceTest, SetPosition_MovesASpatialVoiceToTheListenersRight)
+{
+    makeDevice(desc());
+    const ConstantSound constant;
+    const BankLoad loaded = loadAndWait({constant.entry()});
+    const Handle<Voice> voice = device_->play(loaded.sounds[0], spatialAt(Vec3{0.0F, 0.0F, -4.0F}));
+    ASSERT_FALSE(voice.isNull());
+    (void)backend_->pull(kRampFrames);
+
+    // The listener's right is forward x up = +x: gain 1/4, all of it on the right.
+    device_->setPosition(voice, Vec3{4.0F, 0.0F, 0.0F});
+    (void)backend_->pull(kRampFrames);
+    const std::vector<float> block = backend_->pull(kBlockFrames);
+
+    EXPECT_NEAR(block[0], 0.0F, kTolerance);
+    EXPECT_NEAR(block[1], 0.25F, kTolerance);
+    EXPECT_TRUE(messages_.empty());
+}
+
+TEST_F(AudioDeviceTest, SetPosition_NonFiniteCoordinateReportsOneWarningEvenOnANullHandle)
+{
+    makeDevice(desc());
+
+    device_->setPosition(Handle<Voice>{}, Vec3{kNaN, 0.0F, 0.0F});
+
+    ASSERT_EQ(messages_.size(), 1U);
+    EXPECT_EQ(messages_[0].severity, Severity::Warning);
+    EXPECT_NE(messages_[0].text.find("setPosition"), std::string::npos) << messages_[0].text;
+}
+
+TEST_F(AudioDeviceTest, SetPosition_NonFiniteCoordinateOnALiveVoiceIsIgnored)
+{
+    makeDevice(desc());
+    const ConstantSound constant;
+    const BankLoad loaded = loadAndWait({constant.entry()});
+    const Handle<Voice> voice = device_->play(loaded.sounds[0], spatialAt(Vec3{0.0F, 0.0F, -4.0F}));
+    (void)backend_->pull(kRampFrames);
+
+    device_->setPosition(voice, Vec3{0.0F, kInfinity, 0.0F});
+    (void)backend_->pull(kRampFrames);
+    const std::vector<float> block = backend_->pull(kBlockFrames);
+
+    EXPECT_EQ(messages_.size(), 1U);
+    EXPECT_NEAR(block[0], kQuarterCentred, kTolerance);
+}
+
+TEST_F(AudioDeviceTest, SetPosition_NullAndNonSpatialVoicesAreIgnoredWithoutWarning)
+{
+    makeDevice(desc());
+    const ConstantSound constant;
+    const BankLoad loaded = loadAndWait({constant.entry()});
+    const Handle<Voice> plain = device_->play(loaded.sounds[0]);
+    (void)backend_->pull(kRampFrames);
+    const std::vector<float> before = backend_->pull(kBlockFrames);
+
+    device_->setPosition(Handle<Voice>{}, Vec3{1.0F, 2.0F, 3.0F});
+    device_->setPosition(plain, Vec3{100.0F, 0.0F, 0.0F});
+    (void)backend_->pull(kRampFrames);
+    const std::vector<float> after = backend_->pull(kBlockFrames);
+
+    EXPECT_TRUE(messages_.empty());
+    EXPECT_NEAR(after[0], before[0], kTolerance);
+    EXPECT_NEAR(after[1], before[1], kTolerance);
+}
+
+TEST_F(AudioDeviceTest, SetListener_ValidListenerChangesTheOutput)
+{
+    makeDevice(desc());
+    const ConstantSound constant;
+    const BankLoad loaded = loadAndWait({constant.entry()});
+    ASSERT_FALSE(device_->play(loaded.sounds[0], spatialAt(Vec3{0.0F, 0.0F, -4.0F})).isNull());
+    (void)backend_->pull(kRampFrames);
+
+    // Two units closer: gain 1/2, still centred.
+    device_->setListener(Listener{.position = Vec3{0.0F, 0.0F, -2.0F}});
+    (void)backend_->pull(kRampFrames);
+    const std::vector<float> block = backend_->pull(kBlockFrames);
+
+    EXPECT_NEAR(block[0], 0.5F * 0.70711F, kTolerance);
+    EXPECT_NEAR(block[1], 0.5F * 0.70711F, kTolerance);
+    EXPECT_TRUE(messages_.empty());
+}
+
+TEST_F(AudioDeviceTest, SetListener_ParallelForwardAndUpReportsOneWarningAndChangesNoOutput)
+{
+    makeDevice(desc());
+    const ConstantSound constant;
+    const BankLoad loaded = loadAndWait({constant.entry()});
+    ASSERT_FALSE(device_->play(loaded.sounds[0], spatialAt(Vec3{0.0F, 0.0F, -4.0F})).isNull());
+    (void)backend_->pull(kRampFrames);
+
+    device_->setListener(Listener{.forward = Vec3{0.0F, 1.0F, 0.0F}, .up = Vec3{0.0F, 2.0F, 0.0F}});
+    (void)backend_->pull(kRampFrames);
+    const std::vector<float> block = backend_->pull(kBlockFrames);
+
+    ASSERT_EQ(messages_.size(), 1U);
+    EXPECT_EQ(messages_[0].severity, Severity::Warning);
+    EXPECT_NE(messages_[0].text.find("setListener"), std::string::npos) << messages_[0].text;
+    EXPECT_NEAR(block[0], kQuarterCentred, kTolerance);
+    EXPECT_NEAR(block[1], kQuarterCentred, kTolerance);
+}
+
+TEST_F(AudioDeviceTest, SetListener_NonFiniteOrZeroLengthOrAntiparallelValuesEachReportOneWarning)
+{
+    makeDevice(desc());
+    const std::vector<Listener> invalid = {
+        Listener{.position = Vec3{kNaN, 0.0F, 0.0F}},
+        Listener{.forward = Vec3{0.0F, kInfinity, 0.0F}},
+        Listener{.up = Vec3{0.0F, 0.0F, kNaN}},
+        Listener{.forward = Vec3{0.0F, 0.0F, 0.0F}},
+        Listener{.up = Vec3{0.0F, 0.0F, 0.0F}},
+        Listener{.forward = Vec3{0.0F, 1.0F, 0.0F}, .up = Vec3{0.0F, -3.0F, 0.0F}},
+        // Finite and non-zero, but the mixer's float normalise would give a NaN or zero right axis.
+        Listener{.forward = Vec3{1e-30F, 0.0F, 0.0F}},
+        Listener{.forward = Vec3{1e20F, 0.0F, 0.0F}},
+        Listener{.up = Vec3{0.0F, 1e-30F, 0.0F}},
+        Listener{.up = Vec3{0.0F, 1e20F, 0.0F}},
+    };
+
+    for (const Listener &listener : invalid)
+    {
+        device_->setListener(listener);
+    }
+
+    EXPECT_EQ(count(Severity::Warning), invalid.size());
+    EXPECT_EQ(messages_.size(), invalid.size());
+}
+
+TEST_F(AudioDeviceTest, SetListener_NearlyParallelButAboveTheToleranceIsAccepted)
+{
+    makeDevice(desc());
+
+    // |forward x up| is about 1e-3 of the lengths' product, far above 1e-6.
+    device_->setListener(Listener{.forward = Vec3{0.0F, 1.0F, 0.0F}, .up = Vec3{0.001F, 1.0F, 0.0F}});
+
+    EXPECT_TRUE(messages_.empty());
 }

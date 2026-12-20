@@ -11,6 +11,7 @@
 #include <expected>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -36,12 +37,24 @@ namespace ngen::audio
         MessageSink messageSink; // empty: diagnostics are discarded
     };
 
-    // Multiplied with the entry's volume; the mixer clamps pitch and pan.
+    // Where a spatial voice is, and the distances its gain falls over: full gain within minDistance, none
+    // from maxDistance.
+    struct SpatialParams
+    {
+        Vec3 position;
+        float minDistance = 1.0F;
+        float maxDistance = 50.0F;
+    };
+
+    // Volume is multiplied with the entry's; the mixer clamps pitch and pan. A play with `spatial` set
+    // makes a spatial voice, whose gain and pan come from where it is against the listener, so `pan` is
+    // unused.
     struct PlayParams
     {
         float volume = 1.0F;
         float pitch = 1.0F;
         float pan = 0.0F;
+        std::optional<SpatialParams> spatial;
     };
 
     class DeviceImpl;
@@ -73,8 +86,9 @@ namespace ngen::audio
         [[nodiscard]] std::expected<BankState, Error> bankState(Handle<Bank> bank) const;
 
         // A null handle when the sound can't be played (its bank isn't Ready, the handle is stale, the
-        // command queue is full, no voice handle is left, or a parameter isn't finite); the reason goes
-        // to the message sink. The handle stays live until the update() after the voice ends.
+        // command queue is full, no voice handle is left, a parameter isn't finite, or spatial params are
+        // invalid: a position or distance not finite, a minDistance of 0 or less, or a maxDistance not
+        // above minDistance); the reason goes to the message sink. The handle stays live until the update() after the voice ends.
         Handle<Voice> play(Handle<Sound> sound, const PlayParams &params = {});
 
         // Controls ignore a null or stale voice handle, and ignore a value that isn't finite, reporting
@@ -83,6 +97,11 @@ namespace ngen::audio
         void setVolume(Handle<Voice> voice, float volume);
         void setPitch(Handle<Voice> voice, float pitch);
         void setPan(Handle<Voice> voice, float pan);
+        // Moves a spatial voice; passed on to a voice that isn't spatial, which ignores it.
+        void setPosition(Handle<Voice> voice, Vec3 position);
+        // Where spatial voices are heard from. Ignored, with a warning, when a value isn't finite,
+        // `forward` or `up` has zero length, or the two are parallel.
+        void setListener(const Listener &listener);
         // Whether the handle is live: true from play until the update() that takes the voice's end.
         [[nodiscard]] bool isPlaying(Handle<Voice> voice) const;
 

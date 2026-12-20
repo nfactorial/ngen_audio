@@ -67,6 +67,16 @@ namespace ngen::audio
         impl_->setPan(voice, pan);
     }
 
+    void AudioDevice::setPosition(const Handle<Voice> voice, const Vec3 position)
+    {
+        impl_->setPosition(voice, position);
+    }
+
+    void AudioDevice::setListener(const Listener &listener)
+    {
+        impl_->setListener(listener);
+    }
+
     bool AudioDevice::isPlaying(const Handle<Voice> voice) const
     {
         return impl_->isPlaying(voice);

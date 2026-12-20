@@ -59,6 +59,8 @@ namespace ngen::audio
         void setVolume(Handle<Voice> voice, float volume);
         void setPitch(Handle<Voice> voice, float pitch);
         void setPan(Handle<Voice> voice, float pan);
+        void setPosition(Handle<Voice> voice, Vec3 position);
+        void setListener(const Listener &listener);
         [[nodiscard]] bool isPlaying(Handle<Voice> voice) const;
 
         void setBusVolume(BusId bus, float volume);
