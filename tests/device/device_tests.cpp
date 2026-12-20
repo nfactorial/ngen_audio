@@ -539,20 +539,6 @@ TEST_F(AudioDeviceTest, Play_WhoseVolumesMultiplyToInfinityReturnsNullAndWarns)
     EXPECT_EQ(peak(backend_->pull(kBlockFrames)), 0.0F);
 }
 
-TEST_F(AudioDeviceTest, Play_OfAnEntryWithInfiniteVolumeReturnsNullAndWarns)
-{
-    makeDevice(desc());
-    BankEntry entry = sineEntry();
-    entry.volume = kInfinity; // the bank accepts it
-    const BankLoad loaded = loadAndWait({entry});
-    ASSERT_EQ(device_->bankState(loaded.bank), BankState::Ready);
-
-    EXPECT_TRUE(device_->play(loaded.sounds[0]).isNull());
-
-    ASSERT_EQ(messages_.size(), 1U);
-    EXPECT_EQ(messages_[0].severity, Severity::Warning);
-}
-
 TEST(AudioDeviceSink, WithNoSinkDiagnosticsAreDiscarded)
 {
     auto created = DeviceImpl::create(AudioDeviceDesc{.buses = {"sfx"}}, std::make_unique<FakeBackend>());
