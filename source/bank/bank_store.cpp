@@ -3,6 +3,7 @@
 
 #include "bank/sound_stream.h"
 
+#include <cmath>
 #include <optional>
 #include <string>
 #include <utility>
@@ -53,9 +54,9 @@ namespace ngen::audio
                     return std::unexpected(inEntry(i, makeError(ErrorCode::InvalidArgument, "the ReadCallback needs read and seek")));
                 }
                 // Written so NaN fails too.
-                if (!(entry.volume >= 0.0F))
+                if (!(std::isfinite(entry.volume) && entry.volume >= 0.0F))
                 {
-                    return std::unexpected(inEntry(i, makeError(ErrorCode::InvalidArgument, "the volume must be 0 or more")));
+                    return std::unexpected(inEntry(i, makeError(ErrorCode::InvalidArgument, "the volume must be finite and 0 or more")));
                 }
             }
             return {};

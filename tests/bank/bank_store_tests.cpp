@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <numbers>
 #include <string>
@@ -299,12 +300,16 @@ TEST_F(BankStoreTest, Load_RejectsInvalidEntriesNamingTheEntry)
     noSeek.source = ReadCallback{.read = [](std::span<std::byte>) { return size_t{0}; }, .seek = nullptr};
     BankEntry negative = good;
     negative.volume = -0.1F;
+    BankEntry nan = good;
+    nan.volume = std::numeric_limits<float>::quiet_NaN();
+    BankEntry infinite = good;
+    infinite.volume = std::numeric_limits<float>::infinity();
 
     const auto none = store_->load(std::vector<BankEntry>{});
     ASSERT_FALSE(none.has_value());
     EXPECT_EQ(none.error().code, ErrorCode::InvalidArgument);
 
-    for (const BankEntry &bad : {emptyMemory, noRead, noSeek, negative})
+    for (const BankEntry &bad : {emptyMemory, noRead, noSeek, negative, nan, infinite})
     {
         const auto result = store_->load(std::vector<BankEntry>{good, bad});
         ASSERT_FALSE(result.has_value());
