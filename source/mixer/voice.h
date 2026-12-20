@@ -40,6 +40,29 @@ namespace ngen::audio
         uint32_t count = 0;
     };
 
+    // What spatialising a voice needs of the listener: its position and unit right axis.
+    struct ListenerFrame
+    {
+        Vec3 position;
+        Vec3 right{1.0F, 0.0F, 0.0F};
+    };
+
+    // A spatial voice's position and what the listener makes of it. The distance gain and pan are
+    // computed once per block, and each moves linearly across the block from `previous*` to the
+    // current value.
+    struct SpatialState
+    {
+        bool enabled = false;
+        Vec3 position;
+        float minDistance = 1.0F;
+        float maxDistance = 50.0F;
+        float distanceGain = 1.0F;
+        float pan = 0.0F;
+        float previousDistanceGain = 1.0F;
+        float previousPan = 0.0F;
+        bool firstBlock = true; // the voice has not yet had a block computed: it starts at its computed values
+    };
+
     // One of the mixer's voice slots; free while `voice` is null.
     struct VoiceSlot
     {
@@ -51,7 +74,8 @@ namespace ngen::audio
         uint64_t bankId = 0;
         GainRamp gain{0.0F};
         float pitch = 1.0F;
-        PanGains pan;
+        PanGains pan; // from the voice's own pan; a spatial voice uses `spatial.pan` instead
+        SpatialState spatial;
         bool looping = false;
         int32_t priority = 0;
         uint64_t startOrder = 0; // lower started earlier

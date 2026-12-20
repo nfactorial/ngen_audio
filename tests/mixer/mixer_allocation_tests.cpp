@@ -143,6 +143,12 @@ TEST(MixerAllocation, RenderNeverAllocatesThroughPlayStopStealingAndReleaseBank)
         send(SetPan{.voice = loud, .pan = 0.5F});
         send(SetBusVolume{.bus = 1, .volume = iteration % 2 == 0 ? 0.5F : 1.0F});
         send(SetMasterVolume{iteration % 3 == 0 ? 0.8F : 1.0F});
+        // A spatial voice steals a slot, then moves, and the listener moves.
+        const Handle<Voice> spatial{nextVoice++, 1};
+        send(Play{.voice = spatial, .source = looping.source, .bankId = bank, .priority = 2, .spatial = true,
+                  .position = Vec3{2.0F, 0.0F, -3.0F}});
+        send(SetPosition{.voice = spatial, .position = Vec3{-4.0F, 1.0F, 5.0F}});
+        send(SetListener{Listener{.position = Vec3{1.0F, 0.0F, 0.0F}, .forward = Vec3{1.0F, 0.0F, 0.0F}}});
         send(Stop{loud});
         renderBlocks(kRampFrames / kBlockFrames + 1);
 

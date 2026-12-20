@@ -42,6 +42,13 @@ namespace ngen::audio
         int32_t priority = 0;
         uint32_t maxConcurrent = 0; // 0 means no limit
         LimitPolicy onLimit = LimitPolicy::Ignore;
+        // A spatial voice's gain and pan come from its distance and direction to the listener, and its
+        // own `pan` is unused. The caller guarantees 0 < minDistance < maxDistance, all finite. The
+        // position and distances are ignored when not spatial.
+        bool spatial = false;
+        Vec3 position;
+        float minDistance = 1.0F;
+        float maxDistance = 50.0F;
     };
 
     // Ramps the voice to silence, then ends it.
@@ -68,6 +75,19 @@ namespace ngen::audio
         float pan = 0.0F;
     };
 
+    // Moves a spatial voice; does nothing to a non-spatial one.
+    struct SetPosition
+    {
+        Handle<Voice> voice;
+        Vec3 position;
+    };
+
+    // The listener spatial voices are heard from.
+    struct SetListener
+    {
+        Listener listener;
+    };
+
     struct SetBusVolume
     {
         uint32_t bus = 0;
@@ -86,7 +106,8 @@ namespace ngen::audio
     };
 
     using MixerCommand =
-        std::variant<Play, Stop, SetVolume, SetPitch, SetPan, SetBusVolume, SetMasterVolume, ReleaseBank>;
+        std::variant<Play, Stop, SetVolume, SetPitch, SetPan, SetPosition, SetListener, SetBusVolume, SetMasterVolume,
+                     ReleaseBank>;
 
     // Events, emitted by the audio thread and taken by the game thread.
 
@@ -125,7 +146,8 @@ namespace ngen::audio
         uint32_t queueCapacity = 0; // commands; the event queue holds 2 × maxVoices + queueCapacity
     };
 
-    // Mixes voices into buses and the master, at 48 kHz into interleaved stereo float, applying
+    // Mixes voices into buses and the master, spatialising those that have a position against the
+    // listener it holds, at 48 kHz into interleaved stereo float, applying
     // commands at the start of each block and reporting what ended. One game thread calls send,
     // receive and underrunCount; one audio thread calls render.
     class Mixer
@@ -151,6 +173,8 @@ namespace ngen::audio
         void apply(const SetVolume &setVolume);
         void apply(const SetPitch &setPitch);
         void apply(const SetPan &setPan);
+        void apply(const SetPosition &setPosition);
+        void apply(const SetListener &setListener);
         void apply(const SetBusVolume &setBusVolume);
         void apply(const SetMasterVolume &setMasterVolume);
         void apply(const ReleaseBank &releaseBank);
@@ -164,6 +188,7 @@ namespace ngen::audio
         std::vector<VoiceSlot> slots_;
         std::vector<GainRamp> buses_;
         GainRamp master_{1.0F};
+        ListenerFrame listener_;
         SpscQueue<MixerCommand> commands_;
         SpscQueue<MixerEvent> events_;
         std::atomic<uint64_t> underruns_{0};

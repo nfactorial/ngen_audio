@@ -916,7 +916,8 @@ TEST(Mixer, ControlsNamingAVoiceTheMixerDoesNotHoldAreIgnored)
     for (const Handle<Voice> unknown : {voiceAt(9), Handle<Voice>{}})
     {
         sendAll(mixer, {Stop{unknown}, SetVolume{.voice = unknown, .volume = 0.0F},
-                        SetPitch{.voice = unknown, .pitch = 2.0F}, SetPan{.voice = unknown, .pan = 1.0F}});
+                        SetPitch{.voice = unknown, .pitch = 2.0F}, SetPan{.voice = unknown, .pan = 1.0F},
+                        SetPosition{.voice = unknown, .position = Vec3{50.0F, 0.0F, 0.0F}}});
     }
     const std::vector<float> output = render(mixer, 2 * kRampFrames);
 
@@ -996,4 +997,271 @@ TEST(Mixer, QueuedCommandsApplyInTheOrderSent)
     const std::vector<float> output = render(mixer, kRampFrames + 1);
 
     EXPECT_NEAR(leftAt(output, kRampFrames), 0.25F * kCentre, kTolerance);
+}
+
+namespace
+{
+    constexpr uint32_t kBlock = 64;
+
+    // Renders past the volume ramp and one block with nothing changing, then returns the next block.
+    std::vector<float> settledBlock(Mixer &mixer)
+    {
+        render(mixer, kRampFrames);
+        render(mixer, kBlock);
+        return render(mixer, kBlock);
+    }
+
+    Play spatialPlay(const std::vector<float> &sound, const Vec3 position)
+    {
+        return Play{.voice = voiceAt(1), .source = resident(sound), .spatial = true, .position = position};
+    }
+
+    void expectAllFrames(const std::vector<float> &output, const float left, const float right)
+    {
+        for (uint32_t i = 0; i < kBlock; ++i)
+        {
+            EXPECT_NEAR(leftAt(output, i), left, kTolerance) << "frame " << i;
+            EXPECT_NEAR(rightAt(output, i), right, kTolerance) << "frame " << i;
+        }
+    }
+} // namespace
+
+// Acceptance: spatial within minDistance has distance gain 1; at d = 0.5 the pan is 0.
+TEST(MixerSpatial, VoiceInsideMinDistanceIsAtFullDistanceGain)
+{
+    Mixer mixer(desc());
+    const auto sound = constant(1.0F, 8192);
+    sendAll(mixer, {spatialPlay(sound, Vec3{0.0F, 0.0F, -0.5F})});
+
+    expectAllFrames(settledBlock(mixer), kCentre, kCentre);
+}
+
+TEST(MixerSpatial, VoiceBeyondMinDistanceFallsOffAsMinOverDistance)
+{
+    Mixer mixer(desc());
+    const auto sound = constant(1.0F, 8192);
+    sendAll(mixer, {spatialPlay(sound, Vec3{0.0F, 0.0F, -4.0F})});
+
+    expectAllFrames(settledBlock(mixer), 0.25F * kCentre, 0.25F * kCentre);
+}
+
+TEST(MixerSpatial, VoiceAtMaxDistanceIsSilent)
+{
+    Mixer mixer(desc());
+    const auto sound = constant(1.0F, 8192);
+    sendAll(mixer, {spatialPlay(sound, Vec3{0.0F, 0.0F, -50.0F})});
+
+    expectAllFrames(settledBlock(mixer), 0.0F, 0.0F);
+}
+
+TEST(MixerSpatial, VoiceToTheRightOfTheDefaultListenerPansFullyRightWithDistanceGain)
+{
+    Mixer mixer(desc());
+    const auto sound = constant(1.0F, 8192);
+    sendAll(mixer, {spatialPlay(sound, Vec3{3.0F, 0.0F, 0.0F})});
+
+    expectAllFrames(settledBlock(mixer), 0.0F, 1.0F / 3.0F);
+}
+
+TEST(MixerSpatial, ListenerForwardChangeMovesTheRightAxisToEveryVoice)
+{
+    Mixer mixer(desc());
+    const auto sound = constant(1.0F, 8192);
+    sendAll(mixer, {spatialPlay(sound, Vec3{3.0F, 0.0F, 0.0F}),
+                    SetListener{Listener{.forward = Vec3{1.0F, 0.0F, 0.0F}, .up = Vec3{0.0F, 1.0F, 0.0F}}}});
+
+    // Right is (0, 0, 1), so a voice on +X is straight ahead.
+    expectAllFrames(settledBlock(mixer), kCentre / 3.0F, kCentre / 3.0F);
+}
+
+TEST(MixerSpatial, ListenerForwardIsNormalised)
+{
+    Mixer mixer(desc());
+    const auto sound = constant(1.0F, 8192);
+    // Unnormalised, the right axis would be (15, 0, 0) and the pan clamped to 1; normalised it is
+    // (1, 0, 0), distance 0.5 gives gain 1 and pan 0.3 / 0.5 = 0.6.
+    sendAll(mixer, {spatialPlay(sound, Vec3{0.3F, 0.0F, -0.4F}),
+                    SetListener{Listener{.forward = Vec3{0.0F, 0.0F, -5.0F}, .up = Vec3{0.0F, 3.0F, 0.0F}}}});
+
+    const float theta = 1.6F * std::numbers::pi_v<float> / 4.0F;
+    expectAllFrames(settledBlock(mixer), std::cos(theta), std::sin(theta));
+}
+
+TEST(MixerSpatial, VoiceAtTheListenersPositionIsCentredAtFullGain)
+{
+    Mixer mixer(desc());
+    const auto sound = constant(1.0F, 8192);
+    sendAll(mixer, {spatialPlay(sound, Vec3{7.0F, 2.0F, 3.0F}), SetListener{Listener{.position = Vec3{7.0F, 2.0F, 3.0F}}}});
+
+    expectAllFrames(settledBlock(mixer), kCentre, kCentre);
+}
+
+TEST(MixerSpatial, ListenerPositionIsTheOriginOfDistanceAndDirection)
+{
+    Mixer mixer(desc());
+    const auto sound = constant(1.0F, 8192);
+    sendAll(mixer, {spatialPlay(sound, Vec3{13.0F, 0.0F, 0.0F}), SetListener{Listener{.position = Vec3{10.0F, 0.0F, 0.0F}}}});
+
+    expectAllFrames(settledBlock(mixer), 0.0F, 1.0F / 3.0F);
+}
+
+TEST(MixerSpatial, ListenerChangeReachesAVoiceThatDidNotMove)
+{
+    Mixer mixer(desc());
+    const auto sound = constant(1.0F, 8192);
+    sendAll(mixer, {spatialPlay(sound, Vec3{0.0F, 0.0F, -4.0F})});
+    static_cast<void>(settledBlock(mixer));
+
+    sendAll(mixer, {SetListener{Listener{.position = Vec3{0.0F, 0.0F, -2.0F}}}});
+    render(mixer, kBlock); // the block the change moves across
+    expectAllFrames(render(mixer, kBlock), 0.5F * kCentre, 0.5F * kCentre);
+}
+
+TEST(MixerSpatial, SetPositionMovesGainLinearlyAcrossTheNextBlockThenHolds)
+{
+    Mixer mixer(desc());
+    const auto sound = constant(1.0F, 8192);
+    sendAll(mixer, {spatialPlay(sound, Vec3{0.0F, 0.0F, -1.0F})});
+    static_cast<void>(settledBlock(mixer));
+
+    sendAll(mixer, {SetPosition{.voice = voiceAt(1), .position = Vec3{0.0F, 0.0F, -2.0F}}});
+    const std::vector<float> moving = render(mixer, kBlock);
+    for (uint32_t i = 0; i < kBlock; ++i)
+    {
+        const float expected = kCentre * (1.0F - 0.5F * static_cast<float>(i + 1) / static_cast<float>(kBlock));
+        EXPECT_NEAR(leftAt(moving, i), expected, kTolerance) << "frame " << i;
+        EXPECT_NEAR(rightAt(moving, i), expected, kTolerance) << "frame " << i;
+    }
+    expectAllFrames(render(mixer, kBlock), 0.5F * kCentre, 0.5F * kCentre);
+}
+
+TEST(MixerSpatial, PanMovesLinearlyAcrossTheBlockFromThePanValue)
+{
+    Mixer mixer(desc());
+    const auto sound = constant(1.0F, 8192);
+    sendAll(mixer, {spatialPlay(sound, Vec3{0.0F, 0.0F, -1.0F})});
+    static_cast<void>(settledBlock(mixer));
+
+    // Within minDistance the gain stays 1, so only the pan moves, from 0 to 1.
+    sendAll(mixer, {SetPosition{.voice = voiceAt(1), .position = Vec3{1.0F, 0.0F, 0.0F}}});
+    const std::vector<float> moving = render(mixer, kBlock);
+    for (uint32_t i = 0; i < kBlock; ++i)
+    {
+        const float theta = (static_cast<float>(i + 1) / static_cast<float>(kBlock) + 1.0F) *
+                            std::numbers::pi_v<float> / 4.0F;
+        EXPECT_NEAR(leftAt(moving, i), std::cos(theta), kTolerance) << "frame " << i;
+        EXPECT_NEAR(rightAt(moving, i), std::sin(theta), kTolerance) << "frame " << i;
+    }
+}
+
+TEST(MixerSpatial, FirstBlockStartsAtTheValuesComputedAfterTheBlocksCommands)
+{
+    Mixer mixer(desc());
+    const auto sound = constant(1.0F, 8192);
+    // Played at distance 1 (gain 1), moved to distance 4 (gain 0.25) in the same block: the block
+    // has no slope from 1, it is at 0.25 from its first frame.
+    sendAll(mixer, {spatialPlay(sound, Vec3{0.0F, 0.0F, -1.0F}),
+                    SetPosition{.voice = voiceAt(1), .position = Vec3{0.0F, 0.0F, -4.0F}}});
+
+    const std::vector<float> output = render(mixer, kBlock);
+
+    for (uint32_t i = 0; i < kBlock; ++i)
+    {
+        EXPECT_NEAR(leftAt(output, i), 0.25F * startRamp(i) * kCentre, kTolerance) << "frame " << i;
+        EXPECT_NEAR(rightAt(output, i), 0.25F * startRamp(i) * kCentre, kTolerance) << "frame " << i;
+    }
+}
+
+TEST(MixerSpatial, SetPanOnASpatialVoiceChangesNothing)
+{
+    Mixer mixer(desc());
+    const auto sound = constant(1.0F, 8192);
+    sendAll(mixer, {spatialPlay(sound, Vec3{0.0F, 0.0F, -0.5F}), SetPan{.voice = voiceAt(1), .pan = 1.0F}});
+
+    expectAllFrames(settledBlock(mixer), kCentre, kCentre);
+}
+
+TEST(MixerSpatial, SetPositionOnANonSpatialVoiceChangesNothing)
+{
+    Mixer mixer(desc());
+    const auto sound = constant(1.0F, 8192);
+    sendAll(mixer, {Play{.voice = voiceAt(1), .source = resident(sound)},
+                    SetPosition{.voice = voiceAt(1), .position = Vec3{50.0F, 0.0F, 0.0F}}});
+
+    expectAllFrames(settledBlock(mixer), kCentre, kCentre);
+}
+
+TEST(MixerSpatial, NonSpatialVoiceIgnoresTheListener)
+{
+    Mixer mixer(desc());
+    const auto sound = constant(1.0F, 8192);
+    sendAll(mixer, {Play{.voice = voiceAt(1), .source = resident(sound)},
+                    SetListener{Listener{.position = Vec3{100.0F, 0.0F, 0.0F}}}});
+
+    expectAllFrames(settledBlock(mixer), kCentre, kCentre);
+}
+
+TEST(MixerSpatial, StereoSourceIsBalancedByTheSpatialPan)
+{
+    Mixer mixer(desc());
+    const auto sound = constant(1.0F, 8192, 2);
+    sendAll(mixer, {Play{.voice = voiceAt(1),
+                         .source = resident(sound, 2),
+                         .spatial = true,
+                         .position = Vec3{-0.6F, 0.0F, -0.8F}}});
+
+    // At distance 1 the pan is -0.6, which scales R by 0.4.
+    expectAllFrames(settledBlock(mixer), 1.0F, 0.4F);
+}
+
+TEST(MixerSpatial, StoppingSpatialVoiceStillFollowsSetPosition)
+{
+    Mixer mixer(desc());
+    const auto sound = constant(1.0F, 8192);
+    sendAll(mixer, {spatialPlay(sound, Vec3{0.0F, 0.0F, -0.5F})});
+    static_cast<void>(settledBlock(mixer));
+
+    // Stop takes kRampFrames to silence; moving it at the same time changes the pan it ramps out with.
+    sendAll(mixer, {Stop{.voice = voiceAt(1)}, SetPosition{.voice = voiceAt(1), .position = Vec3{1.0F, 0.0F, 0.0F}}});
+    const std::vector<float> output = render(mixer, kBlock);
+
+    EXPECT_LT(leftAt(output, kBlock - 1), rightAt(output, kBlock - 1));
+}
+
+TEST(MixerSpatial, FarSpatialVoiceIsStolenBeforeANearOneAtTheSamePriority)
+{
+    Mixer mixer(desc(2));
+    const auto sound = constant(1.0F, 8192);
+    sendAll(mixer, {Play{.voice = voiceAt(1), .source = resident(sound), .spatial = true, .position = Vec3{0.0F, 0.0F, -2.0F}},
+                    Play{.voice = voiceAt(2), .source = resident(sound), .spatial = true, .position = Vec3{0.0F, 0.0F, -8.0F}}});
+    render(mixer, kBlock);
+    static_cast<void>(receiveAll(mixer));
+
+    sendAll(mixer, {Play{.voice = voiceAt(3), .source = resident(sound)}});
+    render(mixer, kBlock);
+
+    EXPECT_EQ(receiveAll(mixer), (Events{VoiceEnded{voiceAt(2), EndReason::Stolen}}));
+}
+
+TEST(MixerSpatial, VoiceStartingInTheSameBlockHasItsDistanceGainWhenStealing)
+{
+    Mixer mixer(desc(2));
+    const auto sound = constant(1.0F, 8192);
+    // Voice 1 is near and voice 2 far, both starting this block; the oldest wins a tie, so only the
+    // distance gain makes the third play steal voice 2.
+    sendAll(mixer, {Play{.voice = voiceAt(1), .source = resident(sound), .spatial = true, .position = Vec3{0.0F, 0.0F, -2.0F}},
+                    Play{.voice = voiceAt(2), .source = resident(sound), .spatial = true, .position = Vec3{0.0F, 0.0F, -8.0F}},
+                    Play{.voice = voiceAt(3), .source = resident(sound)}});
+    render(mixer, kBlock);
+
+    EXPECT_EQ(receiveAll(mixer), (Events{VoiceEnded{voiceAt(2), EndReason::Stolen}}));
+}
+
+TEST(MixerSpatial, ListenerAndVec3CompareByValue)
+{
+    EXPECT_EQ((Vec3{1.0F, 2.0F, 3.0F}), (Vec3{1.0F, 2.0F, 3.0F}));
+    EXPECT_FALSE((Vec3{1.0F, 2.0F, 3.0F}) == (Vec3{1.0F, 2.0F, 4.0F}));
+    EXPECT_EQ(Listener{}.forward, (Vec3{0.0F, 0.0F, -1.0F}));
+    EXPECT_EQ(Listener{}.up, (Vec3{0.0F, 1.0F, 0.0F}));
+    EXPECT_EQ(Listener{}, Listener{});
 }
