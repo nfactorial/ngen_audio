@@ -1,7 +1,7 @@
 # First sounds example — Spec
 
 > - **Template:** v1 · **ID:** audio-example
-> - **Status:** ready
+> - **Status:** built
 > - **Blocked by:** [Audio device](device.md)
 > - **Background (not needed to build):** Feature: [ngen_audio](README.md) · Design: none · Technical: none · Inputs: none
 
@@ -20,11 +20,15 @@ played on each key press. It is the first milestone's check, run on Windows and 
 - Usage: `first_sounds <music.ogg> <effect.wav>`. The example reads both files into memory itself;
   the music is a looping streamed entry on bus `Music`, the effect a resident entry on bus `SFX`
   with `maxConcurrent` 8 and `StopOldest`.
-- Keys: space plays the effect; `m` toggles the music bus between volume 1 and 0; `q` quits.
-  Keys are read without Enter: `_kbhit`/`_getch` on Windows, raw `termios` mode on macOS, restored
-  on exit.
+- The music starts playing once the bank is `Ready`; the example calls `update()` while it waits.
+- Keys: space plays the effect; `m` mutes the music bus by setting its volume to 0 and unmutes it by
+  setting it to 1; `q` quits. Keys are read without Enter: `_kbhit`/`_getch` on Windows, raw `termios`
+  mode on macOS, restored on exit.
 - It calls `update()` about every 10 ms and prints message-sink output to stderr.
-- It exits with a non-zero status and a message for a missing file or a failed load.
+- It exits with a non-zero status and a message for a missing file or a failed load. A file that
+  can't be opened counts as missing; an empty file fails at bank load.
+- The `first_sounds` target is built behind `NGEN_BUILD_EXAMPLES` (default ON); its command-line
+  tests exist only when `NGEN_BUILD_TESTS` is on as well.
 
 ## Modules and interfaces
 
@@ -35,26 +39,3 @@ The example program; it owns its file bytes for the device's lifetime.
 **Acceptance:**
 - Run with no arguments, it prints its usage and exits non-zero.
 - Run with a missing file, it names the file and exits non-zero.
-
-## Build
-
-**Milestone:** [First sounds](README.md)
-
-**Read first:** `include/ngen/audio/`.
-
-**Touchpoints:**
-
-| Path / symbol | Create / modify | Kind |
-|---|---|---|
-| examples/first_sounds/main.cpp | create | code |
-| CMakeLists.txt (`first_sounds` target, behind `NGEN_BUILD_EXAMPLES`, default ON) | modify | config |
-
-**Fixed:** usage and keys as above; the file opens with
-`// Spec: audio-example. Behaviour changes go through it.`
-**Free:** console handling details.
-
-**Done when:**
-- *Agent-checkable:* it builds on Windows; the two acceptance criteria hold when run.
-- *Human check:* none of its own: the milestone check runs it.
-
-**Delegation:** Sonnet implementer, light review. A small program on the public API.

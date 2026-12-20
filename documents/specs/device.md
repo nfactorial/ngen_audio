@@ -1,7 +1,7 @@
 # Audio device — Spec
 
 > - **Template:** v1 · **ID:** audio-device
-> - **Status:** ready
+> - **Status:** built
 > - **Blocked by:** [Mixer](mixer.md), [Worker](worker.md), [Sound bank](bank.md)
 > - **Background (not needed to build):** Feature: [ngen_audio](README.md) · Design: none · Technical: [audio](../technical/audio.md) · Inputs: none
 
@@ -21,18 +21,33 @@ following the default output device; voice handles; the message sink.
 
 - Every `AudioDevice` call is made from one game thread.
 - The device renders 48 kHz stereo float; miniaudio converts to the output's own format and rate.
+- The mixer's command queue holds 1024 commands, more than the game thread queues between two
+  blocks of output.
 - The output follows the system default device as miniaudio's rerouting does; each reroute is
-  reported to the message sink at the next `update()`. When the system stops the device, the next
-  `update()` restarts it, reporting an error to the sink if that fails.
+  reported to the message sink as a warning at the next `update()`. When the system stops the
+  device, the next `update()` restarts it, reporting an error to the sink if that fails; a
+  successful restart is not reported.
 - Voice handles come from a `HandlePool<Voice>` on the game thread, holding at most
   2 × `maxVoices` live handles. A voice handle stays live until `update()` takes its `VoiceEnded`.
-- `play` never fails loudly: when it can't play (a sound not `Ready`, a stale handle, a full queue,
-  no handle left), it returns a null handle and reports why to the sink. A null or stale voice
-  handle passed to a control is ignored. A control or `play` given a volume, pitch or pan that
-  is not finite is ignored and reported as a warning; finite values are passed on, the mixer
-  clamping pan and pitch.
-- A streamed sound's play starts reading its stream from where it is; playing it again while its
-  voice lives stops that voice first.
+- `play` never fails loudly: when it can't play, it returns a null handle and reports why to the
+  sink as a warning. It can't play for:
+  - a volume, pitch or pan that is not finite;
+  - a sound that isn't `Ready`, or a null or stale sound handle, which share one message;
+  - an entry volume × play volume that isn't finite, which has its own message;
+  - every voice handle in use (2 × `maxVoices` live);
+  - a full command queue.
+
+  A play the mixer drops after it was queued (`Dropped`) is not reported: its handle ends at the
+  next `update()`.
+- A null or stale voice handle passed to a control is ignored. A control given a volume, pitch or
+  pan that is not finite is ignored and reported as a warning, and so is `play`'s: that check comes
+  before the handle check, so a null handle with a non-finite value is still reported. Finite
+  values are passed on, a negative volume included, and the mixer clamps pan and pitch.
+- A control dropped because the mixer's command queue is full is reported as a warning naming the
+  call. `setBusVolume` with a `BusId` outside `buses` is ignored and reported as a warning.
+- A streamed sound's play starts reading its stream from where it is. Playing it again while its
+  voice lives cuts that voice at once, with no ramp, because the bank gives a streamed sound
+  `maxConcurrent` 1 and `onLimit` `StopOldest`; the old voice's handle then ends as `Stolen`.
 - ngen_audio prints nothing: diagnostics go to the message sink, and with none set are discarded.
 
 ## Modules and interfaces
@@ -48,8 +63,9 @@ The public class; forwards to `DeviceImpl` held by `unique_ptr`. Move-only.
   A bus's `BusId` is its index in `buses`.
 - `std::expected<BankLoad, Error> loadBank(std::span<const BankEntry>)`, `void unloadBank(Handle<Bank>)`,
   `std::expected<BankState, Error> bankState(Handle<Bank>) const`.
-- `Handle<Voice> play(Handle<Sound>, const PlayParams& = {})`; `PlayParams { float volume = 1; float pitch = 1; float pan = 0; }`,
-  multiplied with the entry's volume.
+- `Handle<Voice> play(Handle<Sound>, const PlayParams& = {})`, whose result may be ignored;
+  `PlayParams { float volume = 1; float pitch = 1; float pan = 0; }`, volume multiplied with the
+  entry's.
 - `void stop(Handle<Voice>)`, `setVolume`, `setPitch`, `setPan(Handle<Voice>, float)`, `bool isPlaying(Handle<Voice>) const`.
 - `void setBusVolume(BusId, float)`, `void setMasterVolume(float)`.
 - `void update()`: runs the worker's completions, retries pending bank releases, takes every mixer event (freeing ended voice
@@ -62,12 +78,16 @@ stereo float blocks from a render function and reports what happened to the outp
 
 **Interface:**
 - `std::expected<void, Error> start(RenderFunction&)`, `void stop()`, where `RenderFunction` is an
-  abstract class with `virtual void render(std::span<float>) = 0`.
-- `std::vector<BackendNotice> takeNotices()` (game thread): reroutes and stops since the last call.
+  abstract class with `virtual void render(std::span<float>) = 0`. Starting again after a stop, by
+  `stop()` or by the system, is allowed; stopping a backend that isn't running does nothing.
+- `std::vector<BackendNotice> takeNotices()` (game thread): reroutes and stops by the system since
+  the last call, one notice for each reroute.
 
 Implementations, both `final`:
 - `MiniaudioBackend` (source/device/miniaudio_backend.*): `ma_device` playback, f32, 2 channels,
-  48 000 Hz; its notification callback sets atomic flags read by `takeNotices`.
+  48 000 Hz, opened at the first `start()`. Its notification callback only sets atomics: a reroute
+  counter and a system-stop flag, which `takeNotices` reads, and a flag set by its own `stop()` so
+  that stop isn't taken for the system's.
 - `FakeBackend` (tests/…): `start` keeps the function; the test pulls blocks with `pull(frames)`,
   and can inject notices.
 
@@ -75,44 +95,32 @@ Implementations, both `final`:
 - `create` returns `InvalidArgument` for no buses, `maxVoices` 0, or a `memoryBudget` of 0; a backend
   failure names the miniaudio function and its result.
 - `loadBank` returns `InvalidArgument`, naming the entry, for a `BusId` outside `buses`.
-- Destroying the device stops the backend, then the worker, then frees banks.
+- Destroying the device stops the backend, then destroys the bank store (which frees every bank),
+  then the worker, then the mixer, because the bank store needs the worker alive to discard its jobs.
+- The device creates its bank store with `streamBufferFrames` 24 000, the bank's Tunables default.
+- The render function the backend calls is the mixer's `render` and nothing that allocates or locks.
 
 **Acceptance** (through `FakeBackend`, except the last):
 - A ready resident sound played, then 2 blocks pulled: the blocks are non-silent; once its frames are
   used up and `update()` runs, `isPlaying` is false.
 - `play` of a sound in a `Loading` bank returns a null handle and reports one warning.
 - With `maxVoices` 2 and three plays at priority 0, `update()` frees the stolen voice's handle.
-- `setBusVolume(music, 0)` silences voices on that bus within `rampFrames`, leaving others.
+- `setBusVolume(music, 0)` silences voices on that bus within `kRampFrames`, leaving others.
 - `unloadBank` of a playing bank: after a pull and `update()`, its voices' handles are freed and its
   memory is released.
-- A reroute notice is reported as one warning at the next `update()`.
-- (label `device`) Creating a device on the real default output, playing a 0.2 s sound to its end
-  and destroying the device sends nothing to the message sink.
+- Each reroute notice is reported as one warning at the next `update()`.
+- Playing a streamed sound twice before `update()`: the first voice ends `Stolen` and its handle is
+  freed at the next `update()`; the second plays.
+- (its own executable, label `device`) Creating a device on the real default output, playing a 0.2 s
+  sound to its end and destroying the device sends nothing to the message sink.
 
-## Build
+### miniaudio build  (source/miniaudio_impl.cpp, source/miniaudio_error.h)
 
-**Milestone:** [First sounds](README.md)
+Implements miniaudio and stb_vorbis once, with device I/O enabled, and builds the error for a
+failed miniaudio call.
 
-**Read first:** `source/mixer/`, `source/worker/`, `source/bank/`, `include/ngen/audio/`.
-
-**Touchpoints:**
-
-| Path / symbol | Create / modify | Kind |
-|---|---|---|
-| include/ngen/audio/audio_device.h | create | code |
-| source/device/… (`DeviceImpl`, `AudioBackend`, `MiniaudioBackend`) | create | code |
-| tests/device/… (`FakeBackend` and tests) | create | code |
-| CMakeLists.txt (`device` test label) | modify | config |
-
-**Fixed:** the public interface above; each created file opens with
-`// Spec: audio-device. Behaviour changes go through it.`
-**Free:** `DeviceImpl`'s internal structure, the tests.
-**Guardrails:** the render function the backend calls is the mixer's `render` and nothing that
-allocates or locks. Miniaudio's notification callback only sets atomics.
-
-**Done when:**
-- *Agent-checkable:* every requirement and acceptance criterion above is covered by a test; the
-  Windows checks pass, `device` tests included.
-- *Human check:* none: the milestone check hears it.
-
-**Delegation:** deep implementer, full review. Composes the threaded parts; public interface.
+**Interface:**
+- `source/miniaudio_impl.cpp` is the one translation unit that implements miniaudio and stb_vorbis;
+  every other file includes their headers only.
+- `maError(call, result)` (`source/miniaudio_error.h`): an `Error` naming the miniaudio call and its
+  result.
