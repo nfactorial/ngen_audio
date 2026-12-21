@@ -23,6 +23,4 @@ without audio hardware. It depends on ngen_core and nothing of the renderer's.
 ### Later
 
 - Move `Vec3` and `Listener` to a shared ngen maths library once one exists (Mixer).
-- A spatial position near ±3e38 can overflow position − listener in the mixer's float subtraction and
-  give NaN output: validate the position's magnitude in the device, or guard in the mixer (Mixer).
 - Android and iOS: AAudio latency, the iOS audio session and its interruptions (Audio device).
