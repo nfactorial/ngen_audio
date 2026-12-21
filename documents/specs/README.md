@@ -20,11 +20,6 @@ without audio hardware. It depends on ngen_core and nothing of the renderer's.
 
 ## Not yet planned
 
-### Milestone: 3D sound
-
-Check: in `first_sounds`, a sound moving around the listener audibly pans and fades with distance.
-
-
 ### Later
 
 - Move `Vec3` and `Listener` to a shared ngen maths library once one exists (Mixer).
