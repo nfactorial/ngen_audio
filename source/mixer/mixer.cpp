@@ -1,6 +1,8 @@
 // Spec: audio-mixer. Behaviour changes go through it.
 #include "mixer/mixer.h"
 
+#include "mixer/vec3_math.h"
+
 #include <algorithm>
 #include <cmath>
 #include <numbers>
@@ -188,6 +190,33 @@ namespace ngen::audio
             return PanGains{clamped > 0.0F ? 1.0F - clamped : 1.0F, clamped < 0.0F ? 1.0F + clamped : 1.0F};
         }
 
+        // The distance gain and pan (a position across the listener's right axis, -1 to 1) of a
+        // spatial voice, and the step that moves them on to the next block: the last block's values
+        // become the ones the new block starts from, except in a voice's first block.
+        void updateSpatial(SpatialState &spatial, const ListenerFrame &listener)
+        {
+            const Vec3 offset = spatial.position - listener.position;
+            const float distance = length(offset);
+
+            float gain = 1.0F;
+            if (distance >= spatial.maxDistance)
+            {
+                gain = 0.0F;
+            }
+            else if (distance > spatial.minDistance)
+            {
+                gain = spatial.minDistance / distance;
+            }
+            const float pan = distance > 0.0F ? dot(offset, listener.right) / distance : 0.0F;
+
+            const bool first = spatial.firstBlock;
+            spatial.previousDistanceGain = first ? gain : spatial.distanceGain;
+            spatial.previousPan = first ? pan : spatial.pan;
+            spatial.distanceGain = gain;
+            spatial.pan = pan;
+            spatial.firstBlock = false;
+        }
+
         float clampPitch(const float pitch)
         {
             return std::clamp(pitch, kPitchMin, kPitchMax);
@@ -217,9 +246,19 @@ namespace ngen::audio
                     }
                     else
                     {
-                        const float gain = slot.gain.valueAt(i) * bus.valueAt(i) * master.valueAt(i);
-                        output[2 * i] += frame.left * gain * slot.pan.left;
-                        output[2 * i + 1] += frame.right * gain * slot.pan.right;
+                        float gain = slot.gain.valueAt(i) * bus.valueAt(i) * master.valueAt(i);
+                        PanGains pan = slot.pan;
+                        if (slot.spatial.enabled)
+                        {
+                            // Moves from the previous block's value to this block's, reaching it on the last frame.
+                            const float t = static_cast<float>(i + 1) / static_cast<float>(frameCount);
+                            const SpatialState &spatial = slot.spatial;
+                            gain *= spatial.previousDistanceGain + (spatial.distanceGain - spatial.previousDistanceGain) * t;
+                            pan = panGains(slot.channels,
+                                           spatial.previousPan + (spatial.pan - spatial.previousPan) * t);
+                        }
+                        output[2 * i] += frame.left * gain * pan.left;
+                        output[2 * i + 1] += frame.right * gain * pan.right;
                         slot.position = reader.advance(slot.position, slot.pitch);
                     }
                 }
@@ -254,8 +293,9 @@ namespace ngen::audio
         }
 
         // The quietest active voice the predicate accepts, the oldest on a tie, or nullptr. Quietness
-        // is the voice's volume × its bus's volume, as set: the targets of their ramps, so a voice
-        // still ramping in isn't taken for quiet, and a stopping voice counts as silent.
+        // is the voice's volume × its bus's volume × its distance gain, as set: the targets of their
+        // ramps and the distance gain last computed, so a voice still ramping in isn't taken for quiet,
+        // and a stopping voice counts as silent.
         template <typename Predicate>
         VoiceSlot *findQuietest(std::vector<VoiceSlot> &slots, const std::vector<GainRamp> &buses,
                                 const Predicate &accepts)
@@ -268,7 +308,7 @@ namespace ngen::audio
                 {
                     continue;
                 }
-                const float level = slot.gain.target() * buses[slot.bus].target();
+                const float level = slot.gain.target() * buses[slot.bus].target() * slot.spatial.distanceGain;
                 if (quietest == nullptr || level < quietestLevel ||
                     (level == quietestLevel && slot.startOrder < quietest->startOrder))
                 {
@@ -314,6 +354,10 @@ namespace ngen::audio
         {
             if (isActive(slot))
             {
+                if (slot.spatial.enabled)
+                {
+                    updateSpatial(slot.spatial, listener_);
+                }
                 mixVoice(slot, output);
             }
         }
@@ -396,10 +440,26 @@ namespace ngen::audio
 
     void Mixer::apply(const SetPan &setPan)
     {
-        if (VoiceSlot *const slot = findVoice(setPan.voice))
+        // A spatial voice's pan comes from the listener.
+        if (VoiceSlot *const slot = findVoice(setPan.voice); slot != nullptr && !slot->spatial.enabled)
         {
             slot->pan = panGains(slot->channels, setPan.pan);
         }
+    }
+
+    void Mixer::apply(const SetPosition &setPosition)
+    {
+        if (VoiceSlot *const slot = findVoice(setPosition.voice))
+        {
+            slot->spatial.position = setPosition.position;
+        }
+    }
+
+    void Mixer::apply(const SetListener &setListener)
+    {
+        const Listener &listener = setListener.listener;
+        listener_.position = listener.position;
+        listener_.right = normalise(cross(normalise(listener.forward), listener.up));
     }
 
     void Mixer::apply(const SetBusVolume &setBusVolume)
@@ -436,11 +496,22 @@ namespace ngen::audio
             .bankId = play.bankId,
             .pitch = clampPitch(play.pitch),
             .pan = panGains(channels, play.pan),
+            .spatial = {.enabled = play.spatial,
+                        .position = play.position,
+                        .minDistance = play.minDistance,
+                        .maxDistance = play.maxDistance},
             .looping = play.looping,
             .priority = play.priority,
             .startOrder = nextStartOrder_++,
         };
         slot.gain.setTarget(play.volume);
+        if (slot.spatial.enabled)
+        {
+            // Computed now so a voice taking part in this block's stealing has its distance gain; the
+            // block's own computation, after every command, replaces it.
+            updateSpatial(slot.spatial, listener_);
+            slot.spatial.firstBlock = true;
+        }
     }
 
     void Mixer::mixVoice(VoiceSlot &slot, const std::span<float> output)

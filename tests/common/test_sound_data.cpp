@@ -407,6 +407,28 @@ const size_t kMp3Size = sizeof(kMp3);
         return wav;
     }
 
+    std::vector<std::byte> makeConstantWav(const uint32_t sampleRate, const uint16_t channels, const uint32_t frames,
+                                           const int16_t value)
+    {
+        std::vector<std::byte> wav = makeWav(sampleRate, channels, 0);
+        const uint32_t dataBytes = frames * channels * 2;
+        // The 44-byte header of an empty WAV, with its two size fields patched for `frames` frames.
+        const auto patch = [&wav](const size_t offset, const uint32_t v)
+        {
+            for (size_t i = 0; i < 4; ++i)
+            {
+                wav[offset + i] = static_cast<std::byte>((v >> (8 * i)) & 0xFF);
+            }
+        };
+        patch(4, 36 + dataBytes);
+        patch(40, dataBytes);
+        for (uint32_t i = 0; i < frames * channels; ++i)
+        {
+            putU16(wav, static_cast<uint16_t>(value));
+        }
+        return wav;
+    }
+
     ReadCallback callbackMisbehavingAtEnd(const std::span<const std::byte> data, const EndMisbehaviour misbehaviour)
     {
         struct State

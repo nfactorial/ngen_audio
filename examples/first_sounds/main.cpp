@@ -1,7 +1,9 @@
 // Spec: audio-example. Behaviour changes go through it.
 #include <ngen/audio/audio_device.h>
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -28,6 +30,18 @@ namespace
 
     constexpr BusId kMusicBus{0};
     constexpr BusId kSfxBus{1};
+
+    constexpr float kOrbitPeriodSeconds = 8.0F;
+    constexpr float kRadiusStep = 1.25F;
+    constexpr float kMinRadius = 1.0F;
+    constexpr float kMaxRadius = 40.0F;
+    constexpr float kTwoPi = 6.28318530717958647692F;
+
+    // Angle 0 is straight ahead (-z), increasing towards the listener's right (+x).
+    Vec3 orbitPosition(const float radius, const float angle)
+    {
+        return {radius * std::sin(angle), 0.0F, -radius * std::cos(angle)};
+    }
 
     // Reads keys without Enter and restores the terminal on exit.
     class Console
@@ -174,13 +188,29 @@ namespace
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
 
-        device->play(load->sounds[0]);
-        std::cout << "space: play the effect, m: mute or unmute the music, q: quit\n";
+        // Spatial with the default distances, in front of the default listener at the origin.
+        float radius = 1.0F;
+        PlayParams musicParams;
+        musicParams.spatial = SpatialParams{.position = orbitPosition(radius, 0.0F)};
+        const auto musicVoice = device->play(load->sounds[0], musicParams);
+        std::cout << "space: play the effect, m: mute or unmute the music, o: start or stop the orbit, "
+                     "+/-: widen or narrow the orbit, q: quit\n";
 
         Console console;
         bool musicMuted = false;
+        bool orbiting = false;
+        float orbitSeconds = 0.0F;
+        auto lastLoop = std::chrono::steady_clock::now();
         for (;;)
         {
+            const auto now = std::chrono::steady_clock::now();
+            if (orbiting)
+            {
+                orbitSeconds += std::chrono::duration<float>(now - lastLoop).count();
+            }
+            lastLoop = now;
+
+            bool moved = orbiting;
             while (const auto key = console.readKey())
             {
                 if (*key == 'q')
@@ -196,6 +226,20 @@ namespace
                     musicMuted = !musicMuted;
                     device->setBusVolume(kMusicBus, musicMuted ? 0.0F : 1.0F);
                 }
+                else if (*key == 'o')
+                {
+                    orbiting = !orbiting;
+                }
+                else if (*key == '+' || *key == '=' || *key == '-')
+                {
+                    const float factor = *key == '-' ? 1.0F / kRadiusStep : kRadiusStep;
+                    radius = std::clamp(radius * factor, kMinRadius, kMaxRadius);
+                    moved = true;
+                }
+            }
+            if (moved)
+            {
+                device->setPosition(musicVoice, orbitPosition(radius, kTwoPi * orbitSeconds / kOrbitPeriodSeconds));
             }
             device->update();
             std::this_thread::sleep_for(std::chrono::milliseconds(10));

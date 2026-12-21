@@ -15,7 +15,7 @@ through miniaudio (or a fake backend in tests), and ties the mixer, worker and b
 
 **In:** the public API; the backend interface with its miniaudio and fake implementations;
 following the default output device; voice handles; the message sink.
-**Out (non-goals):** file I/O; choosing a non-default device; recording; 3D audio.
+**Out (non-goals):** file I/O; choosing a non-default device; recording.
 
 ## Constraints and key decisions
 
@@ -34,7 +34,9 @@ following the default output device; voice handles; the message sink.
   2 × `maxVoices` live handles. A voice handle stays live until `update()` takes its `VoiceEnded`.
 - `play` never fails loudly: when it can't play, it returns a null handle and reports why to the
   sink as a warning. It can't play for:
-  - a volume, pitch or pan that is not finite;
+  - a volume, pitch or pan that is not finite, or, for a spatial play, a position or distance that
+    is not finite, a `minDistance` ≤ 0, or a `maxDistance` ≤ `minDistance` (each reported as a
+    warning naming `play`);
   - a sound that isn't `Ready`, or a null or stale sound handle, which share one message;
   - an entry volume × play volume that isn't finite, which has its own message;
   - every voice handle in use (2 × `maxVoices` live);
@@ -46,8 +48,15 @@ following the default output device; voice handles; the message sink.
   pan that is not finite is ignored and reported as a warning, and so is `play`'s: that check comes
   before the handle check, so a null handle with a non-finite value is still reported. Finite
   values are passed on, a negative volume included, and the mixer clamps pan and pitch.
+- `setPosition` follows the controls' rules: a null or stale handle is ignored; a position that
+  isn't finite is ignored and reported as a warning, checked before the handle; on a voice that
+  isn't spatial it is passed on, and the mixer ignores it.
+- `setListener` with a value that isn't finite, a `forward` or `up` of zero length (or too small or
+  large to use as a float), or `forward` and `up` parallel, either way round (|forward × up| below
+  1e-6 · |forward| · |up|), is ignored and reported as a warning naming `setListener`.
 - A control dropped because the mixer's command queue is full is reported as a warning naming the
-  call. `setBusVolume` with a `BusId` outside `buses` is ignored and reported as a warning.
+  call, `setPosition` and `setListener` included. `setBusVolume` with a `BusId` outside `buses` is
+  ignored and reported as a warning.
 - A streamed sound's play starts reading its stream from where it is. Playing it again while its
   voice lives cuts that voice at once, with no ramp, because the bank gives a streamed sound
   `maxConcurrent` 1 and `onLimit` `StopOldest`; the old voice's handle then ends as `Stolen`.
@@ -67,9 +76,12 @@ The public class; forwards to `DeviceImpl` held by `unique_ptr`. Move-only.
 - `std::expected<BankLoad, Error> loadBank(std::span<const BankEntry>)`, `void unloadBank(Handle<Bank>)`,
   `std::expected<BankState, Error> bankState(Handle<Bank>) const`.
 - `Handle<Voice> play(Handle<Sound>, const PlayParams& = {})`, whose result may be ignored;
-  `PlayParams { float volume = 1; float pitch = 1; float pan = 0; }`, volume multiplied with the
-  entry's.
+  `PlayParams { float volume = 1; float pitch = 1; float pan = 0; std::optional<SpatialParams> spatial; }`,
+  volume multiplied with the entry's; `SpatialParams { Vec3 position; float minDistance = 1; float maxDistance = 50; }`.
+  A play with `spatial` set makes a spatial voice (see [Mixer](mixer.md)), whose `pan` is unused;
+  `Vec3` and `Listener` are the mixer's, in `include/ngen/audio/types.h`.
 - `void stop(Handle<Voice>)`, `setVolume`, `setPitch`, `setPan(Handle<Voice>, float)`, `bool isPlaying(Handle<Voice>) const`.
+- `void setPosition(Handle<Voice>, Vec3)` and `void setListener(const Listener&)`.
 - `void setBusVolume(BusId, float)`, `void setMasterVolume(float)`.
 - `void update()`: runs the worker's completions, retries pending bank releases, reports the streams
   that have ended early, takes every mixer event (freeing ended voice handles, releasing banks,
@@ -124,6 +136,13 @@ Implementations, both `final`:
   that `update()` sends exactly one warning for it.
 - After a streamed sound's stream ends early, its voice ends once the frames already buffered have
   been read, as it does at a normal end.
+- A spatial play of a constant mono sound at (0, 0, −4), `minDistance` 1: after the ramp, both
+  channels are 0.25 · cos(π/4) ≈ 0.17678.
+- A spatial play with `maxDistance` equal to `minDistance` returns a null handle and reports one
+  warning.
+- `setListener` with `forward` (0, 1, 0) and `up` (0, 2, 0) reports one warning and changes no
+  output.
+- `setPosition` with a NaN coordinate reports one warning, even on a null handle.
 - (its own executable, label `device`) Creating a device on the real default output, playing a 0.2 s
   sound to its end and destroying the device sends nothing to the message sink.
 
@@ -137,67 +156,3 @@ failed miniaudio call.
   every other file includes their headers only.
 - `maError(call, result)` (`source/miniaudio_error.h`): an `Error` naming the miniaudio call and its
   result.
-
-## Pending changes
-
-### 3D sound API  [ready]
-
-**Blocked by:** [Mixer](mixer.md) › `3D voices`
-**Milestone:** [3D sound](README.md)
-
-**Brief:** The device exposes spatial voices: a play can carry a position and distances, a voice's
-position can be moved, and the listener can be set. Values are checked on the game thread as the
-other controls' are, so the mixer only ever sees valid ones.
-
-**Changes:**
-- **Replace** (Scope › Out): "file I/O; choosing a non-default device; recording; 3D audio." →
-  "file I/O; choosing a non-default device; recording."
-- **Replace** (AudioDevice › Interface): "`PlayParams { float volume = 1; float pitch = 1; float pan = 0; }`,
-  volume multiplied with the entry's." → "`PlayParams { float volume = 1; float pitch = 1; float pan = 0; std::optional<SpatialParams> spatial; }`,
-  volume multiplied with the entry's; `SpatialParams { Vec3 position; float minDistance = 1; float maxDistance = 50; }`.
-  A play with `spatial` set makes a spatial voice (see [Mixer](mixer.md)), whose `pan` is unused."
-- **Add** (AudioDevice › Interface): `void setPosition(Handle<Voice>, Vec3)` and
-  `void setListener(const Listener&)`.
-- **Replace** (Constraints › `play`'s list): "a volume, pitch or pan that is not finite;" → "a
-  volume, pitch or pan that is not finite, or, for a spatial play, a position or distance that is
-  not finite, a `minDistance` ≤ 0, or a `maxDistance` ≤ `minDistance`;" (each reported as a warning
-  naming `play` and the value's name).
-- **Add** (Constraints and key decisions):
-  - `setPosition` follows the controls' rules: a null or stale handle is ignored; a position that
-    isn't finite is ignored and reported as a warning, checked before the handle; on a voice that
-    isn't spatial it is passed on, and the mixer ignores it.
-  - `setListener` with a value that isn't finite, a zero-length `forward` or `up`, or `forward` and
-    `up` parallel (|forward × up| below 1e-6 · |forward| · |up|) is ignored and reported as a
-    warning naming `setListener`. A dropped `setPosition` or `setListener` for a full command queue
-    is reported as the other controls' are.
-- **Add** (AudioDevice › Acceptance, through `FakeBackend`):
-  - A spatial play of a constant mono sound at (0, 0, −4), `minDistance` 1: after the ramp, both
-    channels are 0.25 · cos(π/4) ≈ 0.17678.
-  - A spatial play with `maxDistance` equal to `minDistance` returns a null handle and reports one
-    warning.
-  - `setListener` with `forward` (0, 1, 0) and `up` (0, 2, 0) reports one warning and changes no
-    output.
-  - `setPosition` with a NaN coordinate reports one warning, even on a null handle.
-  - existing tests still pass, each checking what it checked.
-
-**Read first:** source/device/device_impl.cpp, include/ngen/audio/audio_device.h.
-
-**Touchpoints:**
-
-| Path / symbol | Create / modify | Kind |
-|---|---|---|
-| include/ngen/audio/audio_device.h `PlayParams`, `SpatialParams`, `setPosition`, `setListener` | modify | code |
-| source/device/audio_device.cpp, device_impl.h, device_impl.cpp | modify | code |
-| tests/ device tests | modify | code |
-
-**Fixed:** the names and defaults above; `SpatialParams` and `Vec3` stay plain aggregates.
-**Free:** how messages are worded beyond naming the call and the value.
-**Guardrails:** `play`'s spatial checks come with its other value checks, before the sound-handle
-check, as the existing order is.
-
-**Done when:**
-- *Agent-checkable:* every requirement and acceptance criterion above is covered by a test; the
-  Windows checks in CLAUDE.md pass.
-- *Human check:* none of its own; the milestone check proves it by ear.
-
-**Delegation:** Sonnet implementer, full review. It changes the public API.

@@ -1,6 +1,8 @@
 // Spec: audio-device. Behaviour changes go through it.
 #include "device/device_impl.h"
 
+#include "mixer/vec3_math.h"
+
 #include <cmath>
 #include <string>
 #include <utility>
@@ -15,6 +17,53 @@ namespace ngen::audio
         // Commands the game thread can queue between two blocks of output. The mixer's event queue
         // grows with it, so it is generous without being large.
         constexpr uint32_t kCommandQueueCapacity = 1024;
+
+        [[nodiscard]] bool isFinite(const Vec3 &v)
+        {
+            return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+        }
+
+        // Why a spatial play's values are invalid, or nullptr when they are fine.
+        [[nodiscard]] const char *spatialProblem(const SpatialParams &spatial)
+        {
+            if (!isFinite(spatial.position))
+            {
+                return "play: the spatial position is not finite";
+            }
+            if (!std::isfinite(spatial.minDistance) || !std::isfinite(spatial.maxDistance))
+            {
+                return "play: the spatial minDistance or maxDistance is not finite";
+            }
+            if (spatial.minDistance <= 0.0F)
+            {
+                return "play: the spatial minDistance must be above 0";
+            }
+            if (spatial.maxDistance <= spatial.minDistance)
+            {
+                return "play: the spatial maxDistance must be above minDistance";
+            }
+            return nullptr;
+        }
+
+        // Why a listener is invalid, or nullptr when it is fine.
+        [[nodiscard]] const char *listenerProblem(const Listener &listener)
+        {
+            if (!isFinite(listener.position) || !isFinite(listener.forward) || !isFinite(listener.up))
+            {
+                return "setListener: the position, forward or up is not finite";
+            }
+            // The right axis as the mixer derives it, in float: a forward or up so small its square
+            // underflows, or so large it overflows, leaves no usable axis just as a zero one does.
+            // |forward x up| < 1e-6 |forward| |up| is the parallel case, with forward normalised.
+            const Vec3 right = cross(normalise(listener.forward), listener.up);
+            const float rightLength = length(right);
+            if (!std::isfinite(rightLength) || !(rightLength > 1e-6F * length(listener.up)))
+            {
+                return "setListener: forward or up has zero length (or is too small or large to use), or the two are "
+                       "parallel";
+            }
+            return nullptr;
+        }
 
         [[nodiscard]] std::expected<void, Error> validate(const AudioDeviceDesc &desc)
         {
@@ -101,6 +150,14 @@ namespace ngen::audio
             report(Severity::Warning, "play: the volume, pitch or pan is not finite");
             return {};
         }
+        if (params.spatial)
+        {
+            if (const char *const problem = spatialProblem(*params.spatial))
+            {
+                report(Severity::Warning, problem);
+                return {};
+            }
+        }
         const SoundInfo *info = banks_.sound(sound);
         if (info == nullptr)
         {
@@ -122,6 +179,7 @@ namespace ngen::audio
         }
 
         const Handle<Voice> voice = voices_.insert({});
+        const SpatialParams spatial = params.spatial.value_or(SpatialParams{});
         const bool sent = mixer_.send(Play{
             .voice = voice,
             .source = info->source,
@@ -135,6 +193,10 @@ namespace ngen::audio
             .priority = info->priority,
             .maxConcurrent = info->maxConcurrent,
             .onLimit = info->onLimit,
+            .spatial = params.spatial.has_value(),
+            .position = spatial.position,
+            .minDistance = spatial.minDistance,
+            .maxDistance = spatial.maxDistance,
         });
         if (!sent)
         {
@@ -186,6 +248,30 @@ namespace ngen::audio
         else if (isPlaying(voice))
         {
             sendControl("setPan", SetPan{voice, pan});
+        }
+    }
+
+    void DeviceImpl::setPosition(const Handle<Voice> voice, const Vec3 position)
+    {
+        if (!isFinite(position))
+        {
+            report(Severity::Warning, "setPosition: the position is not finite");
+        }
+        else if (isPlaying(voice))
+        {
+            sendControl("setPosition", SetPosition{voice, position});
+        }
+    }
+
+    void DeviceImpl::setListener(const Listener &listener)
+    {
+        if (const char *const problem = listenerProblem(listener))
+        {
+            report(Severity::Warning, problem);
+        }
+        else
+        {
+            sendControl("setListener", SetListener{listener});
         }
     }
 

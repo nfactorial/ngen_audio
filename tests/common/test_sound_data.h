@@ -18,6 +18,9 @@ namespace ngen::audio::test
     // A 16-bit PCM WAV of a 440 Hz sine, the same on every channel.
     std::vector<std::byte> makeWav(uint32_t sampleRate, uint16_t channels, uint32_t frames);
 
+    // A 16-bit PCM WAV of `frames` frames of `value`, the same on every channel.
+    std::vector<std::byte> makeConstantWav(uint32_t sampleRate, uint16_t channels, uint32_t frames, int16_t value);
+
     // A ReadCallback over `data`, which the test keeps alive.
     ReadCallback callbackOver(std::span<const std::byte> data);
 
