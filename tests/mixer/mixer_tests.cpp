@@ -1154,6 +1154,55 @@ TEST(MixerSpatial, PanMovesLinearlyAcrossTheBlockFromThePanValue)
     }
 }
 
+namespace
+{
+    void expectSilentAndFinite(const std::vector<float> &output)
+    {
+        for (size_t i = 0; i < output.size(); ++i)
+        {
+            ASSERT_TRUE(std::isfinite(output[i])) << "sample " << i;
+            EXPECT_EQ(output[i], 0.0F) << "sample " << i;
+        }
+    }
+} // namespace
+
+TEST(MixerSpatial, VoiceWhoseSquaredOffsetOverflowsAFloatIsSilentAndFinite)
+{
+    Mixer mixer(desc());
+    const auto sound = constant(1.0F, 8192);
+    sendAll(mixer, {spatialPlay(sound, Vec3{1e20F, 0.0F, 0.0F})});
+
+    expectSilentAndFinite(render(mixer, kRampFrames + kBlock));
+}
+
+TEST(MixerSpatial, VoiceWhoseOffsetOverflowsAFloatIsSilentAndFinite)
+{
+    Mixer mixer(desc());
+    const auto sound = constant(1.0F, 8192);
+    sendAll(mixer, {spatialPlay(sound, Vec3{3e38F, 0.0F, 0.0F}), SetListener{Listener{.position = Vec3{-3e38F, 0.0F, 0.0F}}}});
+
+    expectSilentAndFinite(render(mixer, kRampFrames + kBlock));
+}
+
+TEST(MixerSpatial, VoiceMovedBeyondFloatDistanceFadesOutHoldingItsPan)
+{
+    Mixer mixer(desc());
+    const auto sound = constant(1.0F, 8192);
+    sendAll(mixer, {Play{.voice = voiceAt(1), .source = resident(sound), .spatial = true, .position = Vec3{3.0F, 0.0F, 0.0F}}});
+    static_cast<void>(settledBlock(mixer));
+
+    sendAll(mixer, {SetPosition{.voice = voiceAt(1), .position = Vec3{1e20F, 0.0F, 0.0F}}});
+    const std::vector<float> moving = render(mixer, kBlock);
+    for (uint32_t i = 0; i < kBlock; ++i)
+    {
+        const float expected = (1.0F / 3.0F) * (1.0F - static_cast<float>(i + 1) / static_cast<float>(kBlock));
+        ASSERT_TRUE(std::isfinite(leftAt(moving, i)) && std::isfinite(rightAt(moving, i))) << "frame " << i;
+        EXPECT_NEAR(leftAt(moving, i), 0.0F, kTolerance) << "frame " << i;
+        EXPECT_NEAR(rightAt(moving, i), expected, kTolerance) << "frame " << i;
+    }
+    expectSilentAndFinite(render(mixer, kBlock));
+}
+
 TEST(MixerSpatial, FirstBlockStartsAtTheValuesComputedAfterTheBlocksCommands)
 {
     Mixer mixer(desc());

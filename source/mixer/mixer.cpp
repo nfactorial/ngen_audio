@@ -197,9 +197,10 @@ namespace ngen::audio
         {
             const Vec3 offset = spatial.position - listener.position;
             const float distance = length(offset);
+            const bool finite = std::isfinite(distance);
 
             float gain = 1.0F;
-            if (distance >= spatial.maxDistance)
+            if (!finite || distance >= spatial.maxDistance)
             {
                 gain = 0.0F;
             }
@@ -207,9 +208,20 @@ namespace ngen::audio
             {
                 gain = spatial.minDistance / distance;
             }
-            const float pan = distance > 0.0F ? dot(offset, listener.right) / distance : 0.0F;
 
             const bool first = spatial.firstBlock;
+            // A distance too large for a float is infinite, and inf / inf would be a NaN pan: the
+            // gain is 0 and the pan is held at the last one computed.
+            float pan = 0.0F;
+            if (!finite)
+            {
+                pan = first ? 0.0F : spatial.pan;
+            }
+            else if (distance > 0.0F)
+            {
+                pan = dot(offset, listener.right) / distance;
+            }
+
             spatial.previousDistanceGain = first ? gain : spatial.distanceGain;
             spatial.previousPan = first ? pan : spatial.pan;
             spatial.distanceGain = gain;

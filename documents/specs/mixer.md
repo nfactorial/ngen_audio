@@ -70,7 +70,10 @@ directly.
   d ≤ `minDistance`, `minDistance` / d when `minDistance` < d < `maxDistance`, 0 when
   d ≥ `maxDistance`. The caller guarantees 0 < `minDistance` < `maxDistance`, all finite.
 - A spatial voice's pan is the dot product of the unit direction from the listener to the voice with
-  the listener's unit right axis; at d = 0 it is 0. It replaces the voice's own pan: `SetPan` on a
+  the listener's unit right axis; at d = 0 it is 0. When d is not finite in float (an offset too
+  large to square, or to subtract), the distance gain is 0 and the pan is the voice's last computed
+  pan, 0 in its first block, so finite positions and listeners of any magnitude give finite output.
+  The spatial pan replaces the voice's own pan: `SetPan` on a
   spatial voice is ignored, and so is `Play`'s `pan`. It is applied as any pan is (constant power for
   mono, balance for stereo).
 - A spatial voice's effective gain is its volume × its distance gain × its bus's volume × the master
@@ -189,6 +192,12 @@ API uses them.
     cos(π/4) · (1 − 0.5 · (i + 1) / N)), then stays at 0.5 · cos(π/4).
   - `maxVoices` 2, two spatial voices of volume 1 at distances 2 and 8 (`minDistance` 1): a third
     play at the same priority steals the one at distance 8.
+  - Spatial at (1e20, 0, 0), default listener: every output sample is finite and 0.
+  - Spatial at (3e38, 0, 0) with the listener at (−3e38, 0, 0): every output sample is finite
+    and 0.
+  - A spatial voice at (3, 0, 0), `minDistance` 1, moved by `SetPosition` to (1e20, 0, 0): over
+    the next block of N frames, L stays 0 and R falls linearly from 1/3 toward 0 (frame i at
+    (1/3) · (1 − (i + 1) / N)); every later sample is 0, and every sample is finite.
 
 ### StreamBuffer  (source/mixer/stream_buffer.h, source/mixer/stream_buffer.cpp)
 
@@ -224,56 +233,3 @@ Compile-time constants, `kRampFrames` in `gain_ramp.h` and `kPitchMin`, `kPitchM
 | `kRampFrames` (gain ramp length) | 32–2048 frames | 256 (≈5 ms) | 256 |
 | `kPitchMin` | 0.1–1 | 0.25 | 0.25 |
 | `kPitchMax` | 1–8 | 4 | 4 |
-
-## Pending changes
-
-### Guard a spatial distance too large for a float  [ready]
-
-**Blocked by:** none
-
-**Brief:** A spatial voice whose distance from the listener is too large for a float (the offset's
-squared length overflows above about 1.8e19, or the offset itself above about 3.4e38) makes the
-distance infinite, and the pan inf / inf, so the voice's block is NaN. The mixer treats such a
-distance as silence and holds the voice's pan, so finite positions and listeners of any magnitude
-give finite output.
-
-**Changes:**
-- **Replace** (Constraints and key decisions): "A spatial voice's pan is the dot product of the unit
-  direction from the listener to the voice with the listener's unit right axis; at d = 0 it is 0."
-  with "A spatial voice's pan is the dot product of the unit direction from the listener to the
-  voice with the listener's unit right axis; at d = 0 it is 0. When d is not finite in float (an
-  offset too large to square, or to subtract), the distance gain is 0 and the pan is the voice's
-  last computed pan, 0 in its first block, so finite positions and listeners of any magnitude give
-  finite output."
-- **Add** (Mixer › Acceptance, under the constant 1.0 mono source list):
-  - Spatial at (1e20, 0, 0), default listener: every output sample is finite and 0.
-  - Spatial at (3e38, 0, 0) with the listener at (−3e38, 0, 0): every output sample is finite
-    and 0.
-  - A spatial voice at (3, 0, 0), `minDistance` 1, moved by `SetPosition` to (1e20, 0, 0): over
-    the next block of N frames, L stays 0 and R falls linearly from 1/3 toward 0 (frame i at
-    (1/3) · (1 − (i + 1) / N)); every later sample is 0, and every sample is finite.
-
-**Read first:** `source/mixer/mixer.cpp` (`updateSpatial`), `source/mixer/vec3_math.h`,
-[Mixer](mixer.md).
-
-**Touchpoints:**
-
-| Path / symbol | Create / modify | Kind |
-|---|---|---|
-| source/mixer/mixer.cpp `updateSpatial` | modify | code |
-| tests/mixer/ (spatial tests) | modify | code |
-
-**Fixed:** the distance stays `length(offset)` and the rule for finite distances is unchanged; the
-guard runs on the audio thread once per spatial voice per block and allocates nothing.
-**Free:** how the non-finite case is detected (`std::isfinite` on the distance, or equivalent), and
-the tests.
-**Guardrails:** a held pan is the voice's previous block's target pan (`spatial.pan` before this
-update), so the pan ramp stays finite and the block ramps the gain from its last value to 0.
-
-**Done when:**
-- *Agent-checkable:* every acceptance criterion this change adds is covered by a test · tests and
-  build pass on this machine, existing ones each checking what it checked.
-- *Human check:* none: the behaviour shows only at magnitudes a test reaches; the tests prove it.
-
-**Delegation:** Sonnet implementer, light review. A local guard in one mixer function with stated
-requirements, changing no interface.
